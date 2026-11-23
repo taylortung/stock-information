@@ -89,7 +89,8 @@ def process(cfg, video_id: str, info: dict) -> bool:
     print(f"  摘要完成：{len(summary['points'])} 個重點")
 
     notion_url = notion_api.create_page(
-        cfg.notion_token, cfg.notion_db_id, title, summary["tldr"], summary["points"], url
+        cfg.notion_token, cfg.notion_db_id, title, summary["tldr"], summary["points"], url,
+        extra=summary,
     )
     print(f"  Notion 已建立：{notion_url}")
 

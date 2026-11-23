@@ -16,6 +16,11 @@ MAX_PARALLEL = 2  # 分段同時處理數量（太高容易 429/503）
 
 SCHEMA_HINT = (
     '{"tldr": "2句話核心盤勢總結", '
+    '"key_takeaways": ["主持人最強調的 3~5 個結論，每條一句話，直接講結論與原因"], '
+    '"stocks": [{"name": "2330 台積電（或族群名）", "stance": "看多/看空/中立/觀望", '
+    '"note": "理由＋進出場條件/支撐壓力（一句話）"}], '
+    '"logic": ["操作邏輯：進出場條件、關鍵價位、資金配置、情境推演（若影片沒提就回傳空陣列）"], '
+    '"risks": ["主持人提到的風險或需留意事件（沒有就回傳空陣列）"], '
     '"points": ["[MM:SS] 具體重點（含個股代號、族群、操作邏輯）"]}'
 )
 
@@ -26,7 +31,10 @@ RULES = (
     f"格式：{SCHEMA_HINT}\n"
     "points 每一條都要以 [MM:SS] 開頭（分鐘可超過 60，例如 [125:30]），"
     "並盡量寫出個股代號（如 2330 台積電）、族群與操作邏輯（進出場條件、支撐壓力、風險）。"
-    "tldr 必須剛好 2 句話。"
+    "tldr 必須剛好 2 句話。\n"
+    "key_takeaways 要挑出主持人反覆強調或下結論的重點（3~5 條），讓人不看全片也能掌握立場；"
+    "stocks 只列影片中實際討論到的標的，不可編造；"
+    "未提及的欄位請回傳空陣列，不要捏造內容。"
 )
 
 
@@ -117,7 +125,18 @@ def _normalize(result: dict) -> dict:
     points = [str(p).strip() for p in (result.get("points") or []) if str(p).strip()]
     if not tldr and not points:
         raise GeminiError("Gemini 回傳內容沒有 tldr 與 points")
-    return {"tldr": tldr, "points": points}
+    def _strs(key: str) -> list:
+        return [str(x).strip() for x in (result.get(key) or []) if str(x).strip()]
+
+    stocks = [s for s in (result.get("stocks") or []) if isinstance(s, (dict, str))]
+    return {
+        "tldr": tldr,
+        "points": points,
+        "key_takeaways": _strs("key_takeaways"),
+        "stocks": stocks,
+        "logic": _strs("logic"),
+        "risks": _strs("risks"),
+    }
 
 
 # ---------------- 第一軌：逐字稿 ----------------
