@@ -27,6 +27,7 @@ class Config:
     line_token: str
     line_user_id: str
     youtube_channel_id: str
+    youtube_api_key: str = ""
 
 
 def load_config() -> Config:
@@ -42,4 +43,5 @@ def load_config() -> Config:
         line_token=g("LINE_TOKEN"),
         line_user_id=g("LINE_USER_ID"),
         youtube_channel_id=g("YOUTUBE_CHANNEL_ID"),
+        youtube_api_key=os.getenv("YOUTUBE_API_KEY", "").strip(),
     )

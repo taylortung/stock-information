@@ -1,4 +1,5 @@
-"""YouTube 來源：RSS、yt-dlp metadata、逐字稿。"""
+"""YouTube 來源：RSS、YouTube Data API v3 / yt-dlp metadata、逐字稿。"""
+import re
 import xml.etree.ElementTree as ET
 from typing import Optional
 
@@ -6,6 +7,7 @@ import requests
 import yt_dlp
 
 RSS_URL = "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+YT_API_URL = "https://www.googleapis.com/youtube/v3/videos"
 MIN_DURATION = 300  # 秒，小於此長度視為短影片
 
 NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
@@ -15,6 +17,7 @@ OK = "ok"
 LIVE = "live"          # 仍在直播（或剛結束尚在處理）
 UPCOMING = "upcoming"  # 尚未開始的直播/首播
 SHORT = "short"        # Shorts 或 < 300 秒
+UNKNOWN = "unknown"    # 無法取得片長（不寫入 skipped，避免誤判）
 
 
 def video_url(video_id: str) -> str:
@@ -33,6 +36,48 @@ def fetch_rss_entries(channel_id: str) -> list[dict]:
         if vid:
             entries.append({"id": vid, "title": title})
     return entries
+
+
+def _parse_iso_duration(iso: str) -> Optional[int]:
+    """解析 YouTube API ISO 8601 片長（例如 PT1H48M38S、PT58S、P0D）。"""
+    m = re.match(r"^P(?:(?P<d>\d+)D)?T?(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+)S)?$", iso or "")
+    if not m:
+        return None
+    total = (
+        int(m.group("d") or 0) * 86400
+        + int(m.group("h") or 0) * 3600
+        + int(m.group("m") or 0) * 60
+        + int(m.group("s") or 0)
+    )
+    return total if total > 0 else None
+
+
+def fetch_videos_via_api(api_key: str, video_ids: list[str]) -> dict[str, dict]:
+    """用 YouTube Data API v3 批次查詢影片片長與直播狀態（1 次請求最多 50 支）。"""
+    result: dict[str, dict] = {}
+    for i in range(0, len(video_ids), 50):
+        batch = video_ids[i : i + 50]
+        resp = requests.get(
+            YT_API_URL,
+            params={"part": "contentDetails,snippet", "id": ",".join(batch), "key": api_key},
+            timeout=30,
+        )
+        if not resp.ok:
+            raise RuntimeError(f"YouTube Data API 失敗 HTTP {resp.status_code}: {resp.text[:300]}")
+        for item in resp.json().get("items", []):
+            vid = item["id"]
+            snippet = item.get("snippet") or {}
+            broadcast = snippet.get("liveBroadcastContent", "none")
+            duration = _parse_iso_duration((item.get("contentDetails") or {}).get("duration", ""))
+            result[vid] = {
+                "id": vid,
+                "title": snippet.get("title", ""),
+                "is_live": broadcast == "live",
+                "live_status": "is_live" if broadcast == "live" else ("is_upcoming" if broadcast == "upcoming" else "not_live"),
+                "duration": duration,
+                "webpage_url": video_url(vid),
+            }
+    return result
 
 
 def get_video_info(video_id: str) -> dict:
@@ -55,8 +100,10 @@ def classify_video(info: dict) -> str:
     if status == "is_upcoming":
         return UPCOMING
     duration = info.get("duration")
+    if duration is None or duration <= 0:
+        return UNKNOWN
     url = (info.get("webpage_url") or "") + (info.get("original_url") or "")
-    if "/shorts/" in url or duration is None or duration < MIN_DURATION:
+    if "/shorts/" in url or duration < MIN_DURATION:
         return SHORT
     return OK
 

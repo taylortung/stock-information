@@ -33,14 +33,27 @@ def save_state(state: dict) -> None:
 
 
 # ---------------- 影片篩選 ----------------
-def inspect(entry: dict):
+def prefetch_metadata(cfg, entries: list[dict]) -> dict[str, dict]:
+    if not cfg.youtube_api_key or not entries:
+        return {}
+    try:
+        return yt.fetch_videos_via_api(cfg.youtube_api_key, [e["id"] for e in entries])
+    except Exception as exc:  # noqa: BLE001
+        print(f"[警告] YouTube Data API 失敗，改用 yt-dlp：{exc}")
+        return {}
+
+
+def inspect(entry: dict, api_info: dict | None = None):
     """回傳 (狀態, info)；取不到資訊時回傳 (None, None)。"""
     vid = entry["id"]
-    try:
-        info = yt.get_video_info(vid)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[跳過] {vid} 無法取得 metadata：{str(exc)[:150]}")
-        return None, None
+    if api_info is not None:
+        info = api_info
+    else:
+        try:
+            info = yt.get_video_info(vid)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[跳過] {vid} 無法取得 metadata：{str(exc)[:150]}")
+            return None, None
     kind = yt.classify_video(info)
     title = info.get("title") or entry["title"]
     if kind == yt.LIVE:
@@ -49,6 +62,8 @@ def inspect(entry: dict):
         print(f"[未開始] 《{title}》({vid}) 為預告直播/首播，等待下次排程")
     elif kind == yt.SHORT:
         print(f"[跳過] 《{title}》({vid}) 為 Shorts 或片長 < {yt.MIN_DURATION} 秒")
+    elif kind == yt.UNKNOWN:
+        print(f"[暫略] 《{title}》({vid}) 無法取得片長（可能被 YouTube 擋下或尚在處理），不寫入 skipped")
     return kind, info
 
 
@@ -88,9 +103,10 @@ def process(cfg, video_id: str, info: dict) -> bool:
 
 # ---------------- 主流程 ----------------
 def run_test_prev(cfg, entries: list[dict]) -> None:
+    meta_map = prefetch_metadata(cfg, entries)
     found = []
     for entry in entries:
-        kind, info = inspect(entry)
+        kind, info = inspect(entry, meta_map.get(entry["id"]))
         if kind == yt.OK:
             found.append((entry["id"], info))
             if len(found) == 2:
@@ -105,12 +121,12 @@ def run_test_prev(cfg, entries: list[dict]) -> None:
 
 def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
     state = load_state()
+    pending = [e for e in entries if e["id"] not in state["processed"] and e["id"] not in state["skipped"]]
+    meta_map = prefetch_metadata(cfg, pending)
     candidates = []  # 新 -> 舊
-    for entry in entries:
+    for entry in pending:
         vid = entry["id"]
-        if vid in state["processed"] or vid in state["skipped"]:
-            continue
-        kind, info = inspect(entry)
+        kind, info = inspect(entry, meta_map.get(vid))
         if kind == yt.SHORT:
             state["skipped"].append(vid)  # Shorts / 短片不會變長，之後不用再查
         elif kind == yt.OK:
