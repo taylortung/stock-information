@@ -91,8 +91,18 @@ def generate_json(api_key: str, parts: list, gen_config: dict | None = None) -> 
                 raise GeminiError(f"{model} HTTP {resp.status_code}: {resp.text[:500]}")
 
             try:
-                result = _parse_json(_extract_text(resp.json()))
-                print(f"  [Gemini] 使用模型 {model}")
+                data = resp.json()
+                result = _parse_json(_extract_text(data))
+                usage = data.get("usageMetadata") or {}
+                if usage:
+                    print(
+                        f"  [Gemini] 使用模型 {model}｜tokens: "
+                        f"輸入 {usage.get('promptTokenCount', '?')} / "
+                        f"輸出 {usage.get('candidatesTokenCount', '?')} / "
+                        f"合計 {usage.get('totalTokenCount', '?')}"
+                    )
+                else:
+                    print(f"  [Gemini] 使用模型 {model}")
                 return result
             except (GeminiError, json.JSONDecodeError, ValueError) as exc:
                 last_err = f"{model} 輸出無法解析：{exc}"
