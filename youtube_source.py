@@ -1,4 +1,5 @@
 """YouTube 來源：RSS、YouTube Data API v3 / yt-dlp metadata、逐字稿。"""
+from datetime import datetime, timedelta, timezone
 import re
 import xml.etree.ElementTree as ET
 from typing import Optional
@@ -9,6 +10,7 @@ import yt_dlp
 RSS_URL = "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
 YT_API_URL = "https://www.googleapis.com/youtube/v3/videos"
 MIN_DURATION = 300  # 秒，小於此長度視為短影片
+TZ_TW = timezone(timedelta(hours=8))
 
 NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
 
@@ -25,7 +27,7 @@ def video_url(video_id: str) -> str:
 
 
 def fetch_rss_entries(channel_id: str) -> list[dict]:
-    """回傳頻道 RSS 內的影片（新 -> 舊）：[{id, title}]"""
+    """回傳頻道 RSS 內的影片（新 -> 舊）：[{id, title, published}]"""
     resp = requests.get(RSS_URL.format(channel_id=channel_id), timeout=30)
     resp.raise_for_status()
     root = ET.fromstring(resp.content)
@@ -33,8 +35,9 @@ def fetch_rss_entries(channel_id: str) -> list[dict]:
     for e in root.findall("atom:entry", NS):
         vid = e.findtext("yt:videoId", namespaces=NS)
         title = e.findtext("atom:title", namespaces=NS) or ""
+        published = e.findtext("atom:published", namespaces=NS) or ""
         if vid:
-            entries.append({"id": vid, "title": title})
+            entries.append({"id": vid, "title": title, "published": published})
     return entries
 
 
@@ -72,12 +75,39 @@ def fetch_videos_via_api(api_key: str, video_ids: list[str]) -> dict[str, dict]:
             result[vid] = {
                 "id": vid,
                 "title": snippet.get("title", ""),
+                "published_at": snippet.get("publishedAt", ""),
                 "is_live": broadcast == "live",
                 "live_status": "is_live" if broadcast == "live" else ("is_upcoming" if broadcast == "upcoming" else "not_live"),
                 "duration": duration,
                 "webpage_url": video_url(vid),
             }
     return result
+
+
+def extract_date(info: dict, entry: dict | None = None) -> str:
+    """解析影片發佈日期（台灣時間 UTC+8，格式 YYYY/MM/DD）。"""
+    raw_iso = str(info.get("published_at") or (entry or {}).get("published") or "").strip()
+    if raw_iso:
+        try:
+            dt = datetime.fromisoformat(raw_iso.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(TZ_TW)
+            return dt.strftime("%Y/%m/%d")
+        except ValueError:
+            pass
+
+    upload_date = str(info.get("upload_date") or "").strip()
+    if len(upload_date) == 8 and upload_date.isdigit():
+        return f"{upload_date[:4]}/{upload_date[4:6]}/{upload_date[6:8]}"
+
+    ts = info.get("timestamp") or info.get("release_timestamp")
+    if ts is not None:
+        try:
+            return datetime.fromtimestamp(float(ts), tz=TZ_TW).strftime("%Y/%m/%d")
+        except (TypeError, ValueError, OSError):
+            pass
+
+    return datetime.now(TZ_TW).strftime("%Y/%m/%d")
 
 
 def get_video_info(video_id: str) -> dict:

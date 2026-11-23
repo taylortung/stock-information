@@ -54,6 +54,8 @@ def inspect(entry: dict, api_info: dict | None = None):
         except Exception as exc:  # noqa: BLE001
             print(f"[跳過] {vid} 無法取得 metadata：{str(exc)[:150]}")
             return None, None
+    if not info.get("published_at") and entry.get("published"):
+        info = {**info, "published_at": entry["published"]}
     kind = yt.classify_video(info)
     title = info.get("title") or entry["title"]
     if kind == yt.LIVE:
@@ -86,6 +88,7 @@ def process(cfg, video_id: str, info: dict) -> bool:
     print(f"\n=== 處理《{title}》({video_id}，{int(info['duration']) // 60} 分鐘) ===")
 
     summary = summarize(cfg, video_id, info)
+    summary["date"] = yt.extract_date(info)
     print(f"  摘要完成：{len(summary['points'])} 個重點")
 
     notion_url = notion_api.create_page(
@@ -149,15 +152,89 @@ def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
             print(f"[失敗] {vid} 處理失敗，下次排程會重試：{exc}")
 
 
+def run_test_notion(cfg) -> None:
+    """免 Gemini 額度：用擬真範例資料直接建立 Notion 頁面，3 秒預覽新版面。"""
+    sample = {
+        "date": "2026/11/23",
+        "tldr": "外資現貨調節但月線支撐仍在，資金轉向低基期電源供應與高股息防禦族群；短線需留意季線反壓與美債殖利率波動。",
+        "key_takeaways": [
+            "【大盤位階】指數回測月線約 22,500 點有撐，但成交量萎縮至 3,300 億，代表追價買盤保守、盤面呈現族群輪動。",
+            "【資金流向】高檔純 AI 概念股出現外資獲利了結賣壓，部分資金轉入基期較低的電源供應器、BBU 及散熱族群。",
+            "【籌碼關鍵】期貨空單維持 3.8 萬口高檔，短線尚未看到外資翻多訊號，因此操作上採逢高減碼、低接不追高節奏。",
+        ],
+        "stocks": [
+            {
+                "name": "2308 台達電",
+                "stance": "看多",
+                "reason": "受惠 AI 伺服器高瓦數電源與液冷散熱方案導入，毛利率具結構性抬升空間，且外資近五日呈現連買籌碼穩定。",
+                "strategy": "沿十日線偏多操作，前高壓力區先看 415 元附近；若量縮回測月線不破可分批承接。",
+            },
+            {
+                "name": "3017 奇鋐",
+                "stance": "觀望",
+                "reason": "GB200 水冷板出貨帶動長線營收，但短線股價距季線乖離較大，加上投信高檔有結帳跡象，短線震盪加劇。",
+                "strategy": "不建議開高追價，等待拉回月線附近出現止穩紅 K 且量能收斂後再評估進場。",
+            },
+        ],
+        "host_trades": [
+            "【減碼：2330 台積電】早盤接近前高壓力時先獲利了結三分之一持股，降低單一個股曝險並拉高現金比重。",
+            "【續抱：2308 台達電】基本面能見度到明年第一季，維持現有五成倉位續抱，防守點設在跌破月線。",
+        ],
+        "logic": [
+            "【控檔與現金水位】季線反壓未帶量突破前，整體持股水位控制在 5～6 成，保留現金應對震盪回測。",
+            "【強弱股汰弱留強】跌破月線且三天站不回的弱勢股優先減碼，資金保留給站穩所有均線的強勢族群。",
+        ],
+        "highlights": [
+            "【主力洗盤手法】主持人特別指出最近權值股常出現早盤急殺破平盤誘空、尾盤再拉回平盤的甩轎節奏，切忌在早盤恐慌殺低。",
+            "【產業供應鏈細節】AI 伺服器機櫃電源功率從 3kW 跳升到 5.5kW 以上，單台電源產值倍增是明年最確定的升級趨勢。",
+        ],
+        "risks": [
+            "【匯率與美債風險】若美元指數續強突破前高，外資提款台股權值股的壓力會再度放大。",
+            "【追高套牢風險】近期中小型題材股一日行情居多，隔日衝分點比例高，見紅追高極易短套。",
+        ],
+        "action": [
+            "【觀察外資期貨空單】留意空單何時縮減至 3 萬口以下，作為權值股發動波段的確認訊號。",
+            "【盤中買賣原則】鎖定回測 10 日線或月線有守的權值／電源族群分批低接，絕不追漲超過 5% 的紅 K。",
+        ],
+        "points": [
+            "[03:15] 【大盤位階判讀】開盤解析成交量能萎縮原因，點出 22,500 點月線為多方重要防守關卡。",
+            "[12:40] 【外資期現貨拆解】對比期貨未平倉空單變化，解釋為何指數不易連續大漲、維持區間震盪。",
+            "[21:10] 【2308 台達電深度解析】詳細說明 AI 伺服器電源功率升級帶來的 ASP 提升與外資籌碼買盤。",
+            "[33:05] 【3017 奇鋐籌碼檢視】分析水冷散熱長線看好但短線投信調節壓力，建議等月線支撐測試。",
+            "[44:20] 【主持人實戰部位】透露早盤先調節三分之一高檔權值股，將現金拉高並續抱電源龍頭。",
+            "[52:50] 【主力早盤洗盤手法】提醒近期常在 09:30 前出現急殺測試支撐，避免情緒化停損在低點。",
+            "[64:15] 【避開族群提醒】點名純題材、無實質獲利且週轉率過高的中小型股面臨融資退場風險。",
+            "[75:30] 【下週觀察指標】總結美債殖利率與外資期貨空單兩大關鍵指標的觀察閾值。",
+            "[88:10] 【觀眾 QA：高股息配置】回答高股息 ETF 換股期間的資金節奏與除息前卡位原則。",
+            "[96:45] 【結尾心態叮嚀】提醒現階段以保護獲利與資金控管為先，耐心等待放量轉強訊號。",
+        ],
+    }
+    url = notion_api.create_page(
+        cfg.notion_token,
+        cfg.notion_db_id,
+        "[版面預覽] 台股盤勢與個股深度整理範例",
+        sample["tldr"],
+        sample["points"],
+        "https://www.youtube.com/watch?v=TLWWnR7NYWc",
+        extra=sample,
+    )
+    print(f"[Notion 預覽] 已建立新版面範例頁：{url}")
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="一綺聊股 YouTube 財經摘要機器人")
     parser.add_argument("--test-prev", action="store_true", help="測試模式：處理倒數第二部長片/直播存檔，不碰 state.json")
+    parser.add_argument("--test-notion", action="store_true", help="免 Gemini 額度：用範例資料直接建立 Notion 頁面，3 秒預覽版面")
     parser.add_argument("--max", type=int, default=3, help="單次最多處理幾部新影片（預設 3，避免首次執行洗版）")
     args = parser.parse_args()
 
     cfg = load_config()
+    if args.test_notion:
+        run_test_notion(cfg)
+        return
+
     entries = yt.fetch_rss_entries(cfg.youtube_channel_id)
     print(f"RSS 取得 {len(entries)} 部影片")
 

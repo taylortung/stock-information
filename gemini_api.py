@@ -1,40 +1,64 @@
 """Gemini REST API：雙軌制解析（逐字稿 / 看片模式）。"""
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
 
 import requests
 
-MODELS = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3-flash-preview"]
+MODELS = [
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 TIMEOUT = 150  # 單次請求逾時（秒），卡住時更快換下一個模型
 RETRY_STATUS = {404, 429, 500, 502, 503, 504}  # 404：模型名稱不存在也換下一個
 
 LONG_VIDEO_THRESHOLD = 45 * 60  # 超過 45 分鐘就分段
 SEGMENT_SECONDS = 30 * 60
-MAX_PARALLEL = 2  # 分段同時處理數量（太高容易 429/503）
+RATE_LIMIT_WAIT = 65   # 每分鐘 TPM/RPM 預設冷卻秒數
+MAX_WAIT_SECONDS = 90  # 單次冷卻等待上限（超過 180 秒代表是『每日額度』耗盡，不等待、直接跳過該模型）
+DAILY_DELAY_THRESHOLD = 180
+MAX_RETRY_ROUNDS = 4   # 所有模型皆 429/503 時，最多等待重試幾輪（含首次共 4 輪）
+_EXHAUSTED_MODELS: set[str] = set()  # 本次執行中已 404 或今日額度耗盡的模型
 
 SCHEMA_HINT = (
-    '{"tldr": "2句話核心盤勢總結", '
-    '"key_takeaways": ["主持人最強調的 3~5 個結論，每條一句話，直接講結論與原因"], '
-    '"stocks": [{"name": "2330 台積電（或族群名）", "stance": "看多/看空/中立/觀望", '
-    '"note": "理由＋進出場條件/支撐壓力（一句話）"}], '
-    '"logic": ["操作邏輯：進出場條件、關鍵價位、資金配置、情境推演（若影片沒提就回傳空陣列）"], '
-    '"risks": ["主持人提到的風險或需留意事件（沒有就回傳空陣列）"], '
-    '"points": ["[MM:SS] 具體重點（含個股代號、族群、操作邏輯）"]}'
+    '{"tldr": "2~3句核心盤勢總結（點出大盤位階、資金流向與核心結論）", '
+    '"key_takeaways": ["【核心結論小標】完整寫出主持人的判斷依據、因果邏輯（因為A導致B所以看C）與具體數據/位階（每條約60~120字，3~5條）"], '
+    '"stocks": [{"name": "2330 台積電（每檔有單獨講到的個股必須各自獨立一筆，禁止多檔合併成一列）", "stance": "看多/看空/中立/觀望", '
+    '"reason": "主持人對該檔個股看多或看空的詳細分析依據（產業供需、營收財報、法人籌碼、題材催化或同業比較，寫出具體論點與數字）", '
+    '"strategy": "該檔個股的具體操作策略與關鍵價位（進出場條件、支撐壓力價位、均線位置、拉回或追價應對）"}], '
+    '"host_trades": ["【操作動作：標的或部位】主持人在節目中透露自己本人實際做的操作（如買進/加碼/減碼/停利/停損/續抱/調整現金水位或期指避險），完整寫出操作價位或時機、部位變化與背後考量（若未提及自身操作則回傳空陣列）"], '
+    '"logic": ["【策略主題】主持人的操作邏輯、資金配置、看盤指標或情境推演（例如突破/跌破某位階如何應對，完整說明原因與條件）"], '
+    '"highlights": ["【特別提及/獨到觀察】主持人在節目中特別分享的市場異象、產業內幕故事、主力/外資手法、歷史經驗對照、交易心態叮嚀或重要事件預告（完整寫出來龍去脈，沒提回空陣列）"], '
+    '"risks": ["【風險項目】主持人提醒的具體風險、轉弱訊號或應避開的標的/族群與原因（沒提回空陣列）"], '
+    '"action": ["【行動方向】主持人給觀眾接下來的具體觀察重點或操作應對（1~4條，沒提回空陣列）"], '
+    '"points": ["[MM:SS] 【段落主題】詳細記錄該段討論的核心論點、個股/族群推理過程與關鍵數據價位（2~3句完整說明）"]}'
 )
 
 RULES = (
-    "你是專業的台股財經分析師。請過濾掉純閒聊、打招呼、唱歌、業配與無關投資的內容，"
-    "只保留盤勢判讀、個股/族群分析與操作邏輯。\n"
+    "你是專業的台股財經分析師，負責把長篇財經影片整理成『有深度、見解完整、同時結構清晰好讀』的投資筆記。\n"
+    "請過濾掉純閒聊、打招呼、唱歌、業配與無關投資的內容，但要『完整保留』主持人的分析推論過程、獨到見解與特別提到的市場細節。\n"
     "輸出必須是『純 JSON』，不得有 markdown 程式碼框或任何額外文字，使用繁體中文。\n"
     f"格式：{SCHEMA_HINT}\n"
-    "points 每一條都要以 [MM:SS] 開頭（分鐘可超過 60，例如 [125:30]），"
-    "並盡量寫出個股代號（如 2330 台積電）、族群與操作邏輯（進出場條件、支撐壓力、風險）。"
-    "tldr 必須剛好 2 句話。\n"
-    "key_takeaways 要挑出主持人反覆強調或下結論的重點（3~5 條），讓人不看全片也能掌握立場；"
-    "stocks 只列影片中實際討論到的標的，不可編造；"
-    "未提及的欄位請回傳空陣列，不要捏造內容。"
+    "【重要品質要求——嚴禁空泛套話】：\n"
+    "1. 禁止寫『基本面佳、逢低佈局、注意風險、走勢強勁、持續觀察』這類有看跟沒看一樣的空話！"
+    "每一點都必須寫出主持人『為什麼』這樣判斷（背後的總經、資金流向、籌碼變化、產業供需、技術位階或具體數字）。\n"
+    "2. key_takeaways、host_trades、logic、highlights、risks、action、points 每條請以『【重點小標】』開頭，後面接著 2~3 句完整白話說明，"
+    "讓讀者掃描小標就能抓到重點、細讀內文就能完全理解主持人的深層邏輯。\n"
+    "3. stocks 嚴格遵守『個股分開列』原則：只要主持人有分別講到不同個股（即使是同一個族群裡的多檔個股，如散熱、CoWoS、AI 伺服器中的個別公司），"
+    "每一檔有單獨評論的個股都必須在 stocks 拆成獨立的一筆，各自寫清楚該股的 reason 與 strategy，絕對禁止把多檔個股合併塞在同一列！"
+    "只有當主持人純談整體族群、完全沒分析個別公司時，才以族群名稱列一筆。stance 僅限『看多／看空／中立／觀望』。\n"
+    "4. host_trades 專門記錄主持人在節目裡提到『自己本人實際做了哪些操作或目前持股部位動態』"
+    "（例如：我買進/加碼了什麼、哪一檔我今天先減碼/獲利了結、我目前手上的部位續抱或停損、現金水位調整等），"
+    "寫清楚標的、動作、價位/時機與原因；若主持人沒提到自己的實際操作，回傳空陣列，不要把對觀眾的一般建議混入此欄。\n"
+    "5. highlights 請特別捕捉主持人在影片中講到的特殊觀察、產業小故事、主力/外資手法、歷史對照、反市場觀點或心態教學。\n"
+    "6. points 每一條都要以 [MM:SS] 開頭（分鐘可超過 60，例如 [125:30]），接著『【段落主題】』與詳細重點。\n"
+    "7. tldr 保持 2~3 句話，供 LINE 推播快速閱讀；未提及的欄位回傳空陣列，不要捏造內容。"
 )
 
 
@@ -69,53 +93,109 @@ def _extract_text(data: dict) -> str:
     return text
 
 
+def _parse_retry_delay(resp_text: str) -> int | None:
+    m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', resp_text or "")
+    return int(float(m.group(1))) if m else None
+
+
+def _is_daily_quota(resp_text: str, delay: int | None) -> bool:
+    if delay is not None and delay > DAILY_DELAY_THRESHOLD:
+        return True
+    return "PerDay" in (resp_text or "") or "per_day" in (resp_text or "").lower()
+
+
 def generate_json(api_key: str, parts: list, gen_config: dict | None = None) -> dict:
-    """依序嘗試 MODELS；429/503/逾時/JSON 無法解析 → 換下一個模型。"""
+    """依序嘗試 MODELS；區分每日額度耗盡（直接跳過該模型）與每分鐘限流（短等待重試）。"""
     gen_config = {**(gen_config or {}), "responseMimeType": "application/json"}
     headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
     last_err = "未知錯誤"
 
-    for model in MODELS:
-        url = ENDPOINT.format(model=model)
-        config = dict(gen_config)
-        for attempt in range(2):  # 第二次僅用於「不支援 thinkingConfig」時移除後重試
-            body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": config}
-            try:
-                resp = requests.post(url, headers=headers, json=body, timeout=TIMEOUT)
-            except (requests.Timeout, requests.ConnectionError) as exc:
-                last_err = f"{model} 連線/逾時：{type(exc).__name__}"
-                print(f"  [Gemini] {last_err}，換下一個模型")
-                break
+    for round_idx in range(MAX_RETRY_ROUNDS):
+        active_models = [m for m in MODELS if m not in _EXHAUSTED_MODELS]
+        if not active_models:
+            break
+        hit_rate_limit = False
+        short_waits: list[int] = []
 
-            if resp.status_code == 400 and "thinkingConfig" in config and attempt == 0:
-                print(f"  [Gemini] {model} 不接受 thinkingConfig，移除後重試")
-                config.pop("thinkingConfig")
-                continue
-            if resp.status_code in RETRY_STATUS:
-                last_err = f"{model} HTTP {resp.status_code}"
-                print(f"  [Gemini] {last_err}，換下一個模型")
-                break
-            if not resp.ok:
-                raise GeminiError(f"{model} HTTP {resp.status_code}: {resp.text[:500]}")
+        for model in active_models:
+            url = ENDPOINT.format(model=model)
+            config = dict(gen_config)
+            for attempt in range(2):  # 第二次僅用於「不支援 thinkingConfig」時移除後重試
+                body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": config}
+                try:
+                    resp = requests.post(url, headers=headers, json=body, timeout=TIMEOUT)
+                except (requests.Timeout, requests.ConnectionError) as exc:
+                    hit_rate_limit = True
+                    short_waits.append(RATE_LIMIT_WAIT)
+                    last_err = f"{model} 連線/逾時：{type(exc).__name__}"
+                    print(f"  [Gemini] {last_err}，換下一個模型")
+                    break
 
-            try:
-                data = resp.json()
-                result = _parse_json(_extract_text(data))
-                usage = data.get("usageMetadata") or {}
-                if usage:
-                    print(
-                        f"  [Gemini] 使用模型 {model}｜tokens: "
-                        f"輸入 {usage.get('promptTokenCount', '?')} / "
-                        f"輸出 {usage.get('candidatesTokenCount', '?')} / "
-                        f"合計 {usage.get('totalTokenCount', '?')}"
-                    )
-                else:
-                    print(f"  [Gemini] 使用模型 {model}")
-                return result
-            except (GeminiError, json.JSONDecodeError, ValueError) as exc:
-                last_err = f"{model} 輸出無法解析：{exc}"
-                print(f"  [Gemini] {last_err}，換下一個模型")
-                break
+                if resp.status_code == 400 and "thinkingConfig" in config and attempt == 0:
+                    print(f"  [Gemini] {model} 不接受 thinkingConfig，移除後重試")
+                    config.pop("thinkingConfig")
+                    continue
+
+                if resp.status_code == 404:
+                    _EXHAUSTED_MODELS.add(model)
+                    last_err = f"{model} HTTP 404"
+                    print(f"  [Gemini] {model} HTTP 404（模型不可用），略過")
+                    break
+
+                if resp.status_code in (429, 503):
+                    delay = _parse_retry_delay(resp.text)
+                    if resp.status_code == 429 and _is_daily_quota(resp.text, delay):
+                        _EXHAUSTED_MODELS.add(model)
+                        last_err = f"{model} 今日免費額度已用完 (HTTP 429 Daily Quota)"
+                        print(f"  [Gemini] {last_err}，換下一個模型")
+                    else:
+                        hit_rate_limit = True
+                        base = delay if delay is not None else RATE_LIMIT_WAIT
+                        candidate_wait = min(max(base + 5, 30), MAX_WAIT_SECONDS)
+                        short_waits.append(candidate_wait)
+                        last_err = f"{model} HTTP {resp.status_code}"
+                        print(f"  [Gemini] {last_err}（暫時限流），換下一個模型")
+                    break
+
+                if resp.status_code in RETRY_STATUS:
+                    hit_rate_limit = True
+                    short_waits.append(RATE_LIMIT_WAIT)
+                    last_err = f"{model} HTTP {resp.status_code}"
+                    print(f"  [Gemini] {last_err}，換下一個模型")
+                    break
+
+                if not resp.ok:
+                    raise GeminiError(f"{model} HTTP {resp.status_code}: {resp.text[:500]}")
+
+                try:
+                    data = resp.json()
+                    result = _parse_json(_extract_text(data))
+                    usage = data.get("usageMetadata") or {}
+                    if usage:
+                        print(
+                            f"  [Gemini] 使用模型 {model}｜tokens: "
+                            f"輸入 {usage.get('promptTokenCount', '?')} / "
+                            f"輸出 {usage.get('candidatesTokenCount', '?')} / "
+                            f"合計 {usage.get('totalTokenCount', '?')}"
+                        )
+                    else:
+                        print(f"  [Gemini] 使用模型 {model}")
+                    return result
+                except (GeminiError, json.JSONDecodeError, ValueError) as exc:
+                    last_err = f"{model} 輸出無法解析：{exc}"
+                    print(f"  [Gemini] {last_err}，換下一個模型")
+                    break
+
+        remaining_models = [m for m in MODELS if m not in _EXHAUSTED_MODELS]
+        if hit_rate_limit and remaining_models and round_idx < MAX_RETRY_ROUNDS - 1:
+            wait_sec = min(short_waits) if short_waits else RATE_LIMIT_WAIT
+            print(
+                f"  [Gemini] 觸發每分鐘免費額度上限 (429/503)，"
+                f"等待 {wait_sec} 秒讓每分鐘額度重置後重試 ({round_idx + 1}/{MAX_RETRY_ROUNDS - 1})..."
+            )
+            time.sleep(wait_sec)
+        else:
+            break
 
     raise GeminiError(f"所有模型皆失敗，最後錯誤：{last_err}")
 
@@ -134,8 +214,11 @@ def _normalize(result: dict) -> dict:
         "points": points,
         "key_takeaways": _strs("key_takeaways"),
         "stocks": stocks,
+        "host_trades": _strs("host_trades"),
         "logic": _strs("logic"),
+        "highlights": _strs("highlights"),
         "risks": _strs("risks"),
+        "action": _strs("action") or _strs("actions"),
     }
 
 
@@ -163,7 +246,7 @@ def summarize_video(api_key: str, url: str, title: str, duration: int) -> dict:
         parts = [{"file_data": {"file_uri": url}}, {"text": prompt}]
         return _normalize(generate_json(api_key, parts, _video_config()))
 
-    # 長片：每 30 分鐘一段，並行處理（同時最多 MAX_PARALLEL 段）
+    # 長片：每 30 分鐘一段，依序處理（避免同時請求衝破免費版每分鐘 TPM 上限）
     starts = list(range(0, duration, SEGMENT_SECONDS))
     total = len(starts)
 
@@ -173,10 +256,14 @@ def summarize_video(api_key: str, url: str, title: str, duration: int) -> dict:
         prompt = (
             "你是專業的台股財經分析師。這是一場長時間影片中的其中一段，"
             f"對應整部影片 {_fmt(start)} 到 {_fmt(end)}。\n"
-            "請過濾掉純閒聊、唱歌、業配與無關投資的內容，只保留盤勢判讀、個股/族群分析與操作邏輯。\n"
+            "請過濾掉純閒聊、唱歌、業配與無關投資的內容，只保留盤勢判讀、個股/族群分析、操作邏輯、主持人自身實戰操作與特別分享的觀察或故事。\n"
             "若這段幾乎都是閒聊或唱歌，points 回傳空陣列。\n"
             "時間軸請換算成『整部影片的絕對時間』，格式 [MM:SS]（分鐘可超過 60）。\n"
-            "輸出純 JSON，繁體中文：{\"points\": [\"[MM:SS] 具體重點（含個股代號、族群、操作邏輯）\"]}"
+            "【重要】每條請以『[MM:SS] 【段落主題】』開頭，並用 2~3 句完整記錄主持人的推論因果、看好/看壞的具體理由、"
+            "提到的數據/價位/均線/籌碼細節，以及任何特別提及的市場觀察或故事；"
+            "若主持人分別講了多檔個股，必須逐檔分開記錄各自的論點與價位（不可合併成一句帶過）；"
+            "若主持人提到自己本人的操作（買進/賣出/減碼/停損/續抱/部位調整），務必明確標註『主持人自身操作』與價位/原因細節，切勿只寫簡略空泛的短語。\n"
+            "輸出純 JSON，繁體中文：{\"points\": [\"[MM:SS] 【段落主題】詳細論點、逐檔個股理由、主持人自身操作與特別觀察\"]}"
         )
         parts = [
             {
@@ -191,26 +278,24 @@ def summarize_video(api_key: str, url: str, title: str, duration: int) -> dict:
 
     results: dict[int, list[str]] = {}
     failed = 0
-    with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
-        futures = {pool.submit(run_segment, i, s): i for i, s in enumerate(starts, 1)}
-        for fut in as_completed(futures):
-            i = futures[fut]
-            try:
-                results[i] = fut.result()
-            except Exception as exc:  # noqa: BLE001
-                failed += 1
-                print(f"  [分段] 第 {i} 段失敗，略過：{exc}")
+    for idx, start in enumerate(starts, 1):
+        try:
+            results[idx] = run_segment(idx, start)
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f"  [分段] 第 {idx} 段失敗，略過：{exc}")
 
     # 依時間順序合併
     segment_points = [p for i in sorted(results) for p in results[i]]
-    if not segment_points:
-        raise GeminiError(f"所有分段皆無有效內容（失敗 {failed}/{total} 段）")
+    if not segment_points or failed > total // 2:
+        raise GeminiError(f"分段失敗過多（失敗 {failed}/{total} 段），中止以避免產出殘缺筆記")
 
     print("  [統整] 合併各段重點產出最終 JSON")
     merge_prompt = (
         f"{RULES}\n\n影片標題：{title}\n"
-        "以下是依時間順序、已過濾閒聊的各段重點，請統整成最終結果："
-        "合併重複內容、保留原本的 [MM:SS] 時間軸與個股代號，並依時間排序，不要過度刪減。\n\n"
+        "以下是依時間順序、從各分段擷取出的詳細重點。請統整成最終 JSON：\n"
+        "合併重複的段落，但務必『完整保留』主持人的詳細推論依據、個股看好/看壞理由、具體數字與價位、以及特別提及的市場觀察，"
+        "不可濃縮成空泛短語；務必將每檔有個別分析的個股在 stocks 拆開成獨立一列（禁止合併），並將主持人自身實際操作完整收錄至 host_trades；保留 [MM:SS] 時間軸並依時間排序。\n\n"
         + "\n".join(segment_points)
     )
     return _normalize(generate_json(api_key, [{"text": merge_prompt}]))
