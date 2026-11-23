@@ -1,0 +1,52 @@
+name: stock-yt-bot
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # 每 30 分鐘（UTC；GitHub 排程可能延遲數分鐘）
+  workflow_dispatch:          # 可在 Actions 頁面手動觸發
+
+permissions:
+  contents: write             # 需要把 state.json commit 回倉庫
+
+concurrency:
+  group: stock-yt-bot         # 避免兩次執行同時處理同一部影片
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Run bot
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DB_ID: ${{ secrets.NOTION_DB_ID }}
+          LINE_TOKEN: ${{ secrets.LINE_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
+          PYTHONUNBUFFERED: "1"
+        run: python main.py
+
+      - name: Commit state.json
+        if: always()
+        run: |
+          if [ -f state.json ] && [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "chore: update state.json [skip ci]"
+            git pull --rebase
+            git push
+          else
+            echo "state.json 沒有變動"
+          fi
