@@ -8,7 +8,7 @@ BLOCKS_URL = "https://api.notion.com/v1/blocks/{block_id}/children"
 NOTION_VERSION = "2022-06-28"
 MAX_TEXT = 2000   # 單一 rich_text 上限
 MAX_CHILDREN = 100  # 單次 children 上限
-TOP_POINTS = 8  # 時間軸預設直接展開的條數
+TOP_POINTS = 0  # 時間軸全部收在折疊區塊，點擊即可一鍵展開
 
 TS_RE = re.compile(r"^\s*\[(\d+):(\d{1,2})(?::(\d{1,2}))?\]\s*")
 TOKEN_RE = re.compile(r"(\*\*[^*]+\*\*|【[^】]+】)")
@@ -120,13 +120,29 @@ def _stocks_table(stocks: list) -> dict | None:
 
 
 def _clean_list(items) -> list[str]:
-    return [str(i).strip() for i in (items or []) if str(i).strip()]
+    out = []
+    for i in items or []:
+        if isinstance(i, dict):
+            vals = [str(v).strip() for v in i.values() if str(v).strip()]
+            s = vals[0] if len(vals) == 1 else "：".join(vals)
+        else:
+            s = str(i).strip()
+        if s:
+            out.append(s)
+    return out
 
 
 def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = None) -> list:
     """組合 Notion 頁面區塊。extra 可選：date / key_takeaways / stocks / host_trades / logic / highlights / risks / action。"""
     extra = extra or {}
-    blocks = []
+    blocks = [
+        _block(
+            "callout",
+            _rt("這是劉沛琪這個人最新影片的解析重點整理", bold=True),
+            icon={"type": "emoji", "emoji": "📺"},
+            color="gray_background",
+        )
+    ]
 
     if extra.get("date"):
         blocks.append(_block("heading_3", _rt(f"🗓 {str(extra['date']).strip()}")))
@@ -182,11 +198,15 @@ def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = N
             for idx in range(0, len(rest), MAX_CHILDREN):
                 chunk = rest[idx : idx + MAX_CHILDREN]
                 if len(rest) <= MAX_CHILDREN:
-                    label = f"📂 展開其餘 {len(rest)} 個時間軸重點"
+                    label = (
+                        f"📂 點擊展開全部 {len(rest)} 條時間軸詳細筆記"
+                        if TOP_POINTS == 0
+                        else f"📂 展開其餘 {len(rest)} 個時間軸重點"
+                    )
                 else:
                     start_n = TOP_POINTS + idx + 1
                     end_n = TOP_POINTS + idx + len(chunk)
-                    label = f"📂 展開時間軸重點（第 {start_n}~{end_n} 條）"
+                    label = f"📂 點擊展開時間軸詳細筆記（第 {start_n}~{end_n} 條）"
                 blocks.append(
                     {
                         "object": "block",

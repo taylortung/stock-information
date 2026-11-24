@@ -48,7 +48,8 @@ RULES = (
     "【重要品質要求——嚴禁空泛套話】：\n"
     "1. 禁止寫『基本面佳、逢低佈局、注意風險、走勢強勁、持續觀察』這類有看跟沒看一樣的空話！"
     "每一點都必須寫出主持人『為什麼』這樣判斷（背後的總經、資金流向、籌碼變化、產業供需、技術位階或具體數字）。\n"
-    "2. key_takeaways、host_trades、logic、highlights、risks、action、points 每條請以『【重點小標】』開頭，後面接著 2~3 句完整白話說明，"
+    "2. key_takeaways、host_trades、logic、highlights、risks、action、points 每條都必須是『純字串』（嚴禁再包成 {...} 物件，只有 stocks 才用物件），"
+    "請以『【重點小標】』開頭，後面接著 2~3 句完整白話說明，"
     "讓讀者掃描小標就能抓到重點、細讀內文就能完全理解主持人的深層邏輯。\n"
     "3. stocks 嚴格遵守『個股分開列』原則：只要主持人有分別講到不同個股（即使是同一個族群裡的多檔個股，如散熱、CoWoS、AI 伺服器中的個別公司），"
     "每一檔有單獨評論的個股都必須在 stocks 拆成獨立的一筆，各自寫清楚該股的 reason 與 strategy，絕對禁止把多檔個股合併塞在同一列！"
@@ -273,13 +274,35 @@ def generate_json(api_key: str, parts: list, gen_config: dict | None = None) -> 
     raise GeminiError(f"所有模型皆失敗，最後錯誤：{last_err}")
 
 
+def _unwrap_str(x) -> str:
+    """若 Gemini 把字串陣列包成 {'trade': '...'} 等 dict，拆出純文字避免印出 Python dict。"""
+    if isinstance(x, dict):
+        vals = [str(v).strip() for v in x.values() if str(v).strip()]
+        if not vals:
+            return ""
+        if len(vals) == 1:
+            return vals[0]
+        ts = str(x.get("time") or x.get("timestamp") or "").strip()
+        body = "：".join(
+            str(v).strip()
+            for k, v in x.items()
+            if k not in ("time", "timestamp") and str(v).strip()
+        )
+        if ts:
+            ts_tag = ts if ts.startswith("[") else f"[{ts}]"
+            return f"{ts_tag} {body}".strip()
+        return "：".join(vals)
+    return str(x).strip()
+
+
 def _normalize(result: dict) -> dict:
-    tldr = str(result.get("tldr", "")).strip()
-    points = [str(p).strip() for p in (result.get("points") or []) if str(p).strip()]
+    tldr = _unwrap_str(result.get("tldr", ""))
+    points = [s for p in (result.get("points") or []) if (s := _unwrap_str(p))]
     if not tldr and not points:
         raise GeminiError("Gemini 回傳內容沒有 tldr 與 points")
+
     def _strs(key: str) -> list:
-        return [str(x).strip() for x in (result.get(key) or []) if str(x).strip()]
+        return [s for x in (result.get(key) or []) if (s := _unwrap_str(x))]
 
     stocks = [s for s in (result.get("stocks") or []) if isinstance(s, (dict, str))]
     return {
