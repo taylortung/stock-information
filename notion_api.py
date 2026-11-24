@@ -59,7 +59,7 @@ def _block(kind: str, rich_text: list, **extra) -> dict:
 
 
 def _heading(text: str) -> dict:
-    return _block("heading_2", _rt(text))
+    return _block("heading_1", _rt(text))
 
 
 def _divider() -> dict:
@@ -74,15 +74,15 @@ def _timestamp_link(video_url: str, h_or_m: int, m_or_s: int, s: int | None) -> 
 
 
 def _point_block(point: str, video_url: str) -> dict:
-    """時間軸重點：原生條列清單，開頭 [MM:SS] 變成可點擊跳轉連結。"""
+    """時間軸重點：H3 放大字級，開頭 [MM:SS] 變成可點擊跳轉連結。"""
     m = TS_RE.match(point)
     if not m:
-        return _block("bulleted_list_item", _rt_smart(point))
+        return _block("heading_3", _rt_smart(point))
     a, b, c = int(m.group(1)), int(m.group(2)), m.group(3)
     _, link = _timestamp_link(video_url, a, b, int(c) if c is not None else None)
     label = m.group(0).strip()
     rest = point[m.end():]
-    return _block("bulleted_list_item", _rt(label, link=link, code=True) + _rt_smart(" " + rest))
+    return _block("heading_3", _rt(label, link=link, code=True) + _rt_smart(" " + rest))
 
 
 def _stance_cell(stance: str) -> str:
@@ -152,11 +152,11 @@ def _stock_section(stocks: list) -> list:
 
     for name, st, _, reason, strategy in parsed:
         title = f"{st}｜{name}" if st != "—" else name
-        blocks.append(_block("heading_3", _rt(title)))
+        blocks.append(_block("heading_2", _rt(title)))
         if reason:
-            blocks.append(_block("bulleted_list_item", _rt("觀點與理由：", bold=True) + _rt_smart(reason)))
+            blocks.append(_block("heading_3", _rt("觀點與理由：", bold=True) + _rt_smart(reason)))
         if strategy:
-            blocks.append(_block("bulleted_list_item", _rt("操作與價位：", bold=True) + _rt_smart(strategy)))
+            blocks.append(_block("heading_3", _rt("操作與價位：", bold=True) + _rt_smart(strategy)))
     return blocks
 
 
@@ -190,15 +190,15 @@ def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = N
         meta_text += f" ｜ 🗓 {str(extra['date']).strip()}"
 
     blocks = [
-        _block("paragraph", _rt(meta_text, color="gray")),
-        _block("callout", _rt_smart(tldr or "（無摘要）"), icon={"type": "emoji", "emoji": "💡"}, color="yellow_background"),
+        _block("heading_3", _rt(meta_text, color="gray")),
+        _block("heading_3", _rt("💡 ") + _rt_smart(tldr or "（無摘要）"), color="yellow_background"),
     ]
 
     takeaways = _clean_list(extra.get("key_takeaways"))
     _append_section(
         blocks,
         "📋 主持人核心見解與盤勢觀點",
-        [_block("numbered_list_item", _rt_smart(t)) for t in takeaways],
+        [_block("heading_3", _rt(f"{idx}. ") + _rt_smart(t)) for idx, t in enumerate(takeaways, 1)],
     )
 
     _append_section(
@@ -211,39 +211,35 @@ def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = N
     _append_section(
         blocks,
         "💼 主持人實戰操作與部位動態",
-        [_block("bulleted_list_item", _rt_smart(t)) for t in host_trades],
+        [_block("heading_3", _rt_smart(t)) for t in host_trades],
     )
 
     logic = _clean_list(extra.get("logic"))
     _append_section(
         blocks,
         "🧭 操作邏輯與關鍵策略",
-        [_block("bulleted_list_item", _rt_smart(t)) for t in logic],
+        [_block("heading_3", _rt_smart(t)) for t in logic],
     )
 
     highlights = _clean_list(extra.get("highlights"))
     _append_section(
         blocks,
         "✨ 主持人特別提及與獨門觀察",
-        [_block("bulleted_list_item", _rt_smart(h)) for h in highlights],
+        [_block("heading_3", _rt_smart(h)) for h in highlights],
     )
 
     actions = _clean_list(extra.get("action") or extra.get("actions"))
     _append_section(
         blocks,
         "🚀 本集行動建議",
-        [_block("bulleted_list_item", _rt_smart(a)) for a in actions],
+        [_block("heading_3", _rt_smart(a)) for a in actions],
     )
 
     risks = _clean_list(extra.get("risks"))
     if risks:
         blocks.append(_divider())
-        risk_rt = _rt("風險提醒與避開標的\n", bold=True)
-        for idx, r in enumerate(risks):
-            if idx > 0:
-                risk_rt.extend(_rt("\n"))
-            risk_rt.extend(_rt("• ") + _rt_smart(r))
-        blocks.append(_block("callout", risk_rt, icon={"type": "emoji", "emoji": "⚠️"}, color="red_background"))
+        blocks.append(_heading("⚠️ 風險提醒與避開標的"))
+        blocks += [_block("heading_3", _rt_smart(r), color="red_background") for r in risks]
 
     if points:
         blocks.append(_divider())
