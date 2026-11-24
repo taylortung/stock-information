@@ -138,10 +138,12 @@ def build_summary_bubble(
     quota_line: str = "",
     badge_suffix: str = "",
     max_tldr: int = 1000,
+    channel_name: str = "",
 ) -> dict:
     """建立單張 LINE Flex Bubble 卡片。"""
+    ch = (channel_name or "").strip() or "一綺聊股"
     header_top = [
-        {"type": "text", "text": f"一綺聊股 · 盤勢速報{badge_suffix}", "color": "#38BDF8", "size": "xs", "weight": "bold", "flex": 1}
+        {"type": "text", "text": f"{ch} · 盤勢速報{badge_suffix}", "color": "#38BDF8", "size": "xs", "weight": "bold", "flex": 1}
     ]
     if date:
         header_top.append({"type": "text", "text": date, "color": "#94A3B8", "size": "xs", "align": "end", "flex": 0})
@@ -236,6 +238,7 @@ def build_summary_flex(
     date: str = "",
     stocks: list[dict] | None = None,
     quota_line: str = "",
+    channel_name: str = "",
 ) -> dict:
     """建立單張 LINE Flex Message 卡片（1 則推播額度，支援按鈕與重點個股速覽）。"""
     alt = _clamp_text(f"📈 {title}", 390)
@@ -247,6 +250,7 @@ def build_summary_flex(
         date=date,
         stocks=stocks,
         quota_line=quota_line,
+        channel_name=channel_name,
     )
     return {"type": "flex", "altText": alt, "contents": bubble}
 
@@ -263,6 +267,7 @@ def build_summaries_flex(items: list[dict], quota_line: str = "") -> dict:
             date=item.get("date", ""),
             stocks=item.get("stocks"),
             quota_line=quota_line,
+            channel_name=item.get("channel", ""),
         )
 
     total = len(items)
@@ -277,6 +282,7 @@ def build_summaries_flex(items: list[dict], quota_line: str = "") -> dict:
             quota_line=quota_line,
             badge_suffix=f" ({idx}/{total})",
             max_tldr=300,
+            channel_name=item.get("channel", ""),
         )
         for idx, item in enumerate(items, start=1)
     ]

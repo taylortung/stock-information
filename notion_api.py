@@ -284,7 +284,7 @@ def _iso_date(raw: str | None) -> str | None:
 
 
 def _ensure_db_properties(headers: dict, db_id: str) -> set[str]:
-    """確保 Notion 資料庫具備「日期」與「影片連結」欄位（若無則自動補上）。"""
+    """確保 Notion 資料庫具備「日期」、「影片連結」、「頻道來源」、「關注個股」欄位（若無則自動補上）。"""
     if db_id in _DB_PROPS_CACHE:
         return _DB_PROPS_CACHE[db_id]
     try:
@@ -297,6 +297,10 @@ def _ensure_db_properties(headers: dict, db_id: str) -> set[str]:
             missing["日期"] = {"date": {}}
         if "影片連結" not in props:
             missing["影片連結"] = {"url": {}}
+        if "頻道來源" not in props:
+            missing["頻道來源"] = {"select": {}}
+        if "關注個股" not in props:
+            missing["關注個股"] = {"multi_select": {}}
         if missing:
             pr = requests.patch(DBS_URL.format(db_id=db_id), headers=headers, json={"properties": missing}, timeout=20)
             if pr.ok:
@@ -305,6 +309,21 @@ def _ensure_db_properties(headers: dict, db_id: str) -> set[str]:
         return props
     except Exception:  # noqa: BLE001 - 資料庫欄位檢查失敗不應阻斷建頁
         return set()
+
+
+def _extract_stock_tags(stocks: list | None, limit: int = 15) -> list[dict]:
+    tags: list[dict] = []
+    seen: set[str] = set()
+    for s in stocks or []:
+        if not isinstance(s, dict):
+            continue
+        name = str(s.get("name") or "").replace(",", " ").strip()[:100]
+        if name and name not in seen:
+            seen.add(name)
+            tags.append({"name": name})
+            if len(tags) >= limit:
+                break
+    return tags
 
 
 def create_page(
@@ -316,7 +335,7 @@ def create_page(
     video_url: str,
     extra: dict | None = None,
 ) -> str:
-    """建立頁面並回傳頁面網址。extra 為選填：date / key_takeaways / stocks / host_trades / logic / highlights / risks / action。"""
+    """建立頁面並回傳頁面網址。extra 為選填：date / channel / key_takeaways / stocks / host_trades / logic / highlights / risks / action。"""
     headers = {
         "Authorization": f"Bearer {token}",
         "Notion-Version": NOTION_VERSION,
@@ -329,6 +348,12 @@ def create_page(
         properties["日期"] = {"date": {"start": iso}}
     if "影片連結" in db_props and video_url:
         properties["影片連結"] = {"url": video_url}
+    channel = str((extra or {}).get("channel") or "").replace(",", " ").strip()[:100]
+    if "頻道來源" in db_props and channel:
+        properties["頻道來源"] = {"select": {"name": channel}}
+    stock_tags = _extract_stock_tags((extra or {}).get("stocks"))
+    if "關注個股" in db_props and stock_tags:
+        properties["關注個股"] = {"multi_select": stock_tags}
 
     blocks = _build_blocks(tldr, points, video_url, extra)
     body = {

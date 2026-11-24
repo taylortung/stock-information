@@ -31,18 +31,20 @@ def _parse_feed(url: str) -> list[dict]:
     resp = requests.get(url, timeout=30)
     resp.raise_for_status()
     root = ET.fromstring(resp.content)
+    feed_title = (root.findtext("atom:title", namespaces=NS) or "").strip()
     entries = []
     for e in root.findall("atom:entry", NS):
         vid = e.findtext("yt:videoId", namespaces=NS)
         title = e.findtext("atom:title", namespaces=NS) or ""
         published = e.findtext("atom:published", namespaces=NS) or ""
+        author = (e.findtext("atom:author/atom:name", namespaces=NS) or feed_title).strip()
         if vid:
-            entries.append({"id": vid, "title": title, "published": published})
+            entries.append({"id": vid, "title": title, "published": published, "channel_name": author})
     return entries
 
 
-def fetch_rss_entries(channel_id: str) -> list[dict]:
-    """同時抓取頻道 RSS、一般長片(UULF)、直播存檔(UULV)並標記 Shorts(UUSH)，合併去重（新 -> 舊）。"""
+def _fetch_single_channel_entries(channel_id: str) -> list[dict]:
+    """同時抓取單一頻道 RSS、一般長片(UULF)、直播存檔(UULV)並標記 Shorts(UUSH)。"""
     feeds = [_parse_feed(RSS_URL.format(channel_id=channel_id))]
     short_ids: set[str] = set()
 
@@ -70,7 +72,22 @@ def fetch_rss_entries(channel_id: str) -> list[dict]:
                     existing["title"] = item["title"]
                 if not existing["published"] and item["published"]:
                     existing["published"] = item["published"]
+                if not existing.get("channel_name") and item.get("channel_name"):
+                    existing["channel_name"] = item["channel_name"]
 
+    return list(merged.values())
+
+
+def fetch_rss_entries(channel_id: str) -> list[dict]:
+    """支援單一頻道 ID 或逗號分隔的多個頻道 ID，合併去重（新 -> 舊）。"""
+    cids = [c.strip() for c in (channel_id or "").replace("\n", ",").split(",") if c.strip()]
+    merged: dict[str, dict] = {}
+    for cid in cids:
+        try:
+            for item in _fetch_single_channel_entries(cid):
+                merged[item["id"]] = item
+        except Exception as exc:  # noqa: BLE001
+            print(f"[警告] 抓取頻道 {cid} RSS 失敗：{exc}")
     return sorted(merged.values(), key=lambda x: x.get("published") or "", reverse=True)
 
 

@@ -7,6 +7,7 @@
 import argparse
 from datetime import datetime
 import json
+import os
 import sys
 
 import gemini_api
@@ -92,6 +93,8 @@ def inspect(entry: dict, api_info: dict | None = None):
             return None, None
     if not info.get("published_at") and entry.get("published"):
         info = {**info, "published_at": entry["published"]}
+    if not info.get("channel_name") and entry.get("channel_name"):
+        info = {**info, "channel_name": entry["channel_name"]}
     kind = yt.classify_video(info, entry)
     title = info.get("title") or entry["title"]
     if kind == yt.LIVE:
@@ -145,11 +148,13 @@ def process(
     defer_line=True 時不立即推播，改排入 state["pending_line"]，等早上 --send-line 統一發送。
     line_batch 不為 None 時改加入批次清單，由呼叫端合併為 Carousel 一次推播。"""
     title = info.get("title") or video_id
+    channel_name = (info.get("channel_name") or "").strip() or "一綺聊股"
     url = yt.video_url(video_id)
-    print(f"\n=== 處理《{title}》({video_id}，{int(info['duration']) // 60} 分鐘) ===")
+    print(f"\n=== 處理《{title}》({video_id}，{int(info['duration']) // 60} 分鐘，{channel_name}) ===")
 
     summary = summarize(cfg, video_id, info)
     summary["date"] = yt.extract_date(info)
+    summary["channel"] = channel_name
     print(f"  摘要完成：{len(summary['points'])} 個重點")
 
     notion_url = notion_api.create_page(
@@ -162,6 +167,7 @@ def process(
         "type": "summary",
         "video_id": video_id,
         "title": title,
+        "channel": channel_name,
         "tldr": summary["tldr"],
         "notion_url": notion_url,
         "video_url": url,
@@ -373,9 +379,19 @@ def main() -> None:
     parser.add_argument("--max", type=int, default=5, help="單次最多處理幾部新影片（預設 5，確保同日直播＋自剪片都能全抓）")
     parser.add_argument("--defer-line", action="store_true", help="分析影片但不立即推播，LINE 通知排入佇列（凌晨排程使用）")
     parser.add_argument("--send-line", action="store_true", help="只發送佇列中的 LINE 通知，不抓影片（早上排程使用）")
+    parser.add_argument("--notify-failure", action="store_true", help="GitHub Actions 失敗時推播告警給管理員")
     args = parser.parse_args()
 
     cfg = load_config()
+    if args.notify_failure:
+        admin_id = os.getenv("LINE_ADMIN_ID", "").strip() or cfg.line_user_id
+        run_url = os.getenv("RUN_URL", "").strip()
+        msg = "⚠️ stock-yt-bot 自動排程執行失敗\n\n請查看 GitHub Actions 紀錄以確認原因。"
+        if run_url:
+            msg += f"\n{run_url}"
+        line_api.push_text(cfg.line_token, admin_id, msg)
+        print("已發送失敗告警通知給管理員")
+        return
     if args.test_notion:
         run_test_notion(cfg)
         return
