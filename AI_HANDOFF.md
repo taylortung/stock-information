@@ -18,7 +18,7 @@ Gemini API 雙軌摘要（逐字稿優先 → 無字幕則用看片模式；長�
 Notion Database 建立頁面（回傳 public_url；自動補齊 5 欄屬性與視覺化排版）
   │
   ▼
-LINE Messaging API（晚上 / 半夜排程先入佇列 pending_line；22:00 / 06:45 統一推播）
+LINE Messaging API（17:00 下午新片暫存；22:45 抓直播並將下午＋晚間合併為 1 份 Carousel 輪播推播；06:00/06:45 保底）
   └─ 1 筆 → 單張 Flex Message 卡片；2 筆以上 → Carousel 左右輪播（只扣 1 次推播額度）
 ```
 
@@ -60,7 +60,7 @@ LINE Messaging API（晚上 / 半夜排程先入佇列 pending_line；22:00 / 06
   1. 灰底資訊列（`📺 頻道來源 ｜ 🗓 日期`）
   2. 黃底 `💡` 核心總結 Callout
   3. `H1` 主區塊＋原生條列清單（重點整理、實戰操作、邏輯、亮點、行動清單）
-  4. 個股超過 3 檔時自動插入 3 欄快速總覽表，接著 `H2` 個股卡片（`🟢` / `🟡` / `🔴`）
+  4. 個股超過 3 檔時自動插入 3 欄快速總覽表，接著 `H2` 個股卡片（`🟢` / `🟡` / `🔴`）；內文中的「**觀點與理由：**」標記為**粗體藍字**，「**操作與價位：**」標記為**粗體橘字**
   5. 紅底 `⚠️` 風險提醒 Callout
   6. `TOP_POINTS = 0`：時間軸重點全數收進 Toggle 折疊清單，內含 `[MM:SS]` 可點擊跳轉 YouTube 指定秒數
   7. 底部 `📹 原始影片` 書籤
@@ -90,11 +90,15 @@ LINE Messaging API（晚上 / 半夜排程先入佇列 pending_line；22:00 / 06
 
 1. **LINE 官方帳號分工**：
    * `line_api.py` 負責主動推播（Push / Multicast / Broadcast）與額度查詢；`LINE_USER_ID` 在 workflow 中固定設為 `"broadcast"`，而 `secrets.LINE_USER_ID` 保留為管理員個人 ID（供 `--notify-failure` 單獨告警用）。
-   * **底部 3 格圖文選單（Rich Menu）** 已透過 LINE Messaging API 上傳啟用（左側：Notion 總覽、中間：YouTube 頻道、右側：發送文字 `使用說明`）。
-   * **關鍵字自動回覆（`使用說明`）、加入好友歡迎詞、預設引導回覆、大頭貼** 屬於 LINE Official Account Manager (`manager.line.biz`) 網頁專屬設定，LINE 無開放 API 修改。
-2. **Notion 檢視排序與篩選**：
+   * **底部 2 格圖文選單（Rich Menu）** 已透過 LINE Messaging API 上傳啟用（左側：Notion 總覽、右側：YouTube 頻道；已移除多餘的使用說明按鈕保持版面極簡）。
+   * **加入好友歡迎詞、預設引導回覆、大頭貼** 屬於 LINE Official Account Manager (`manager.line.biz`) 網頁專屬設定，LINE 無開放 API 修改。
+2. **剛關播的直播轉檔等待（Post-live Auto Retry）**：
+   * 主持人剛關播時，YouTube 處於 `post_live` 封裝期，外部請求會被擋（HTTP 403）。`main.py` 內建防呆重試機制（每次 90 秒，最多等待 2 輪約 3 分鐘），轉檔完成後當場接續分析與推播。
+3. **失敗告警與行程退出碼**：
+   * `main.py` 在單支影片解析失敗或 LINE 佇列推播失敗時會以非零狀態碼（`sys.exit(1)`）退出，強制觸發 GitHub Actions 的 `if: failure()` 步驟，將出錯工作流程連結單獨推送到管理員 LINE。
+4. **Notion 檢視排序與篩選**：
    * Notion REST API 無法修改網頁版表格的 Sort / Filter / Group 設定（例如「依日期降冪排序」或「依關注個股分組」需由使用者在 Notion UI 點擊 **Save for everyone**）。
-3. **LINE Flex 日期防截斷**：
+5. **LINE Flex 日期防截斷**：
    * `line_api.build_summary_bubble` 標頭右側日期必須維持 `"flex": 0`（左側頻道標題 `"flex": 1`），否則手機窄螢幕會把日期截斷。
-4. **機密保護**：
+6. **機密保護**：
    * `.env` 與 `line_avatar_640x640.png` 已列於 `.gitignore`，切勿將任何 Token 或 `.env` 提交到 Git 倉庫。
