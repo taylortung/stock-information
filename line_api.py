@@ -70,11 +70,14 @@ def push_summary(token: str, user_id: str, title: str, tldr: str, notion_url: st
         print(f"  {quota_line.replace(chr(10), ' ｜ ')}")
 
 
-def push_budget_alert(token: str, user_id: str, month: str, cost_usd: float, limit_usd: float) -> None:
-    text = (
+def budget_alert_text(month: str, cost_usd: float, limit_usd: float) -> str:
+    return (
         f"⚠️ Gemini 額度安全煞車已啟動（{month}）\n\n"
         f"本月累計估算花費已達 ${cost_usd:.2f} USD"
         f"（安全上限 ${limit_usd:.2f} USD，為 $10 贈金保留 $1 緩衝）。\n\n"
         "機器人已自動暫停解析新影片，確保不會超額扣款；下個月 1 號會自動歸零恢復運作。"
     )
-    push_text(token, user_id, text)
+
+
+def push_budget_alert(token: str, user_id: str, month: str, cost_usd: float, limit_usd: float) -> None:
+    push_text(token, user_id, budget_alert_text(month, cost_usd, limit_usd))

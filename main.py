@@ -25,17 +25,18 @@ def current_month() -> str:
 
 def load_state() -> dict:
     raw_usage = None
-    processed, skipped = [], []
+    processed, skipped, pending_line = [], [], []
     if STATE_FILE.exists():
         try:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             processed = list(data.get("processed", []))
             skipped = list(data.get("skipped", []))
+            pending_line = list(data.get("pending_line", []))
             raw_usage = data.get("usage")
         except json.JSONDecodeError:
             print("[警告] state.json 格式錯誤，視為空白狀態")
     usage = gemini_api.set_usage_state(raw_usage, current_month())
-    return {"processed": processed, "skipped": skipped, "usage": usage}
+    return {"processed": processed, "skipped": skipped, "pending_line": pending_line, "usage": usage}
 
 
 def save_state(state: dict) -> None:
@@ -43,22 +44,28 @@ def save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _notify_budget_stop(cfg, state: dict) -> None:
+def _notify_budget_stop(cfg, state: dict, defer_line: bool = False) -> None:
     usage = gemini_api.get_usage_state()
     limit = gemini_api.MONTHLY_BUDGET_LIMIT_USD
     print(
         f"[預算保護] 本月 ({usage['month']}) 累計估算花費已達 ${usage['cost_usd']:.4f} USD"
         f"（安全上限 ${limit:.2f} USD，保留 $1 緩衝），自動暫停處理新影片"
     )
-    if not usage.get("alerted"):
-        try:
-            line_api.push_budget_alert(cfg.line_token, cfg.line_user_id, usage["month"], usage["cost_usd"], limit)
-            usage["alerted"] = True
-            gemini_api.set_usage_state(usage, usage["month"])
-            save_state(state)
+    if usage.get("alerted"):
+        return
+    text = line_api.budget_alert_text(usage["month"], usage["cost_usd"], limit)
+    try:
+        if defer_line:
+            state.setdefault("pending_line", []).append({"type": "text", "text": text})
+            print("  額度上限通知已排入早上 LINE 發送佇列")
+        else:
+            line_api.push_text(cfg.line_token, cfg.line_user_id, text)
             print("  LINE 已推播額度上限通知")
-        except Exception as exc:  # noqa: BLE001
-            print(f"  [警告] LINE 額度通知推播失敗：{exc}")
+        usage["alerted"] = True
+        gemini_api.set_usage_state(usage, usage["month"])
+        save_state(state)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [警告] LINE 額度通知推播失敗：{exc}")
 
 
 # ---------------- 影片篩選 ----------------
@@ -110,8 +117,9 @@ def summarize(cfg, video_id: str, info: dict) -> dict:
     return gemini_api.summarize_video(cfg.gemini_api_key, url, title, int(info["duration"]))
 
 
-def process(cfg, video_id: str, info: dict) -> bool:
-    """處理單支影片。Notion 寫入成功回傳 True（LINE 失敗只警告）。"""
+def process(cfg, video_id: str, info: dict, state: dict | None = None, defer_line: bool = False) -> bool:
+    """處理單支影片。Notion 寫入成功回傳 True（LINE 失敗只警告）。
+    defer_line=True 時不立即推播，改排入 state["pending_line"]，等早上 --send-line 統一發送。"""
     title = info.get("title") or video_id
     url = yt.video_url(video_id)
     print(f"\n=== 處理《{title}》({video_id}，{int(info['duration']) // 60} 分鐘) ===")
@@ -126,12 +134,42 @@ def process(cfg, video_id: str, info: dict) -> bool:
     )
     print(f"  Notion 已建立：{notion_url}")
 
+    if defer_line and state is not None:
+        state.setdefault("pending_line", []).append(
+            {"type": "summary", "video_id": video_id, "title": title, "tldr": summary["tldr"], "notion_url": notion_url}
+        )
+        print("  LINE 通知已排入佇列，將於早上發送")
+        return True
+
     try:
         line_api.push_summary(cfg.line_token, cfg.line_user_id, title, summary["tldr"], notion_url)
         print("  LINE 已推播")
     except Exception as exc:  # noqa: BLE001
         print(f"  [警告] LINE 推播失敗（Notion 已完成，不會重複處理）：{exc}")
     return True
+
+
+def run_send_line(cfg) -> None:
+    """只發送佇列中的 LINE 通知（早上 7 點排程使用），不抓影片、不呼叫 Gemini。"""
+    state = load_state()
+    queue = state.get("pending_line") or []
+    if not queue:
+        print("沒有待發送的 LINE 通知")
+        return
+    print(f"準備發送 {len(queue)} 則 LINE 通知")
+    remaining = []
+    for item in queue:
+        try:
+            if item.get("type") == "text":
+                line_api.push_text(cfg.line_token, cfg.line_user_id, item["text"])
+            else:
+                line_api.push_summary(cfg.line_token, cfg.line_user_id, item["title"], item["tldr"], item["notion_url"])
+            print(f"  LINE 已推播：{item.get('title') or item.get('text', '')[:30]}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [警告] LINE 推播失敗，保留到下次再送：{exc}")
+            remaining.append(item)
+    state["pending_line"] = remaining
+    save_state(state)
 
 
 # ---------------- 主流程 ----------------
@@ -152,7 +190,7 @@ def run_test_prev(cfg, entries: list[dict]) -> None:
     process(cfg, vid, info)
 
 
-def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
+def run_normal(cfg, entries: list[dict], max_videos: int, defer_line: bool = False) -> None:
     state = load_state()
     usage = state["usage"]
     print(
@@ -164,7 +202,7 @@ def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
         print(line_api.format_quota_line(line_quota, delta=0).replace("\n", " ｜ "))
 
     if usage["cost_usd"] >= gemini_api.MONTHLY_BUDGET_LIMIT_USD:
-        _notify_budget_stop(cfg, state)
+        _notify_budget_stop(cfg, state, defer_line)
         return
 
     pending = [e for e in entries if e["id"] not in state["processed"] and e["id"] not in state["skipped"]]
@@ -195,12 +233,12 @@ def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
 
     for vid, info in reversed(candidates):  # 舊 -> 新依序推播
         try:
-            if process(cfg, vid, info):
+            if process(cfg, vid, info, state=state, defer_line=defer_line):
                 state["processed"].append(vid)
         except gemini_api.BudgetExceededError as exc:
             print(f"[預算保護] {exc}")
             save_state(state)
-            _notify_budget_stop(cfg, state)
+            _notify_budget_stop(cfg, state, defer_line)
             break
         except Exception as exc:  # noqa: BLE001
             print(f"[失敗] {vid} 處理失敗，下次排程會重試：{exc}")
@@ -284,11 +322,16 @@ def main() -> None:
     parser.add_argument("--test-prev", action="store_true", help="測試模式：處理倒數第二部長片/直播存檔，不碰 state.json")
     parser.add_argument("--test-notion", action="store_true", help="免 Gemini 額度：用範例資料直接建立 Notion 頁面，3 秒預覽版面")
     parser.add_argument("--max", type=int, default=5, help="單次最多處理幾部新影片（預設 5，確保同日直播＋自剪片都能全抓）")
+    parser.add_argument("--defer-line", action="store_true", help="分析影片但不立即推播，LINE 通知排入佇列（凌晨排程使用）")
+    parser.add_argument("--send-line", action="store_true", help="只發送佇列中的 LINE 通知，不抓影片（早上排程使用）")
     args = parser.parse_args()
 
     cfg = load_config()
     if args.test_notion:
         run_test_notion(cfg)
+        return
+    if args.send_line:
+        run_send_line(cfg)
         return
 
     entries = yt.fetch_rss_entries(cfg.youtube_channel_id)
@@ -297,7 +340,7 @@ def main() -> None:
     if args.test_prev:
         run_test_prev(cfg, entries)
     else:
-        run_normal(cfg, entries, args.max)
+        run_normal(cfg, entries, args.max, defer_line=args.defer_line)
 
 
 if __name__ == "__main__":
