@@ -117,9 +117,33 @@ def summarize(cfg, video_id: str, info: dict) -> dict:
     return gemini_api.summarize_video(cfg.gemini_api_key, url, title, int(info["duration"]))
 
 
-def process(cfg, video_id: str, info: dict, state: dict | None = None, defer_line: bool = False) -> bool:
+def _send_summary_batches(cfg, items: list[dict]) -> list[dict]:
+    """將多筆摘要依上限切批，透過 Carousel 輪播發送，回傳失敗保留的項目。"""
+    failed: list[dict] = []
+    chunk_size = line_api.MAX_CAROUSEL_BUBBLES
+    for i in range(0, len(items), chunk_size):
+        chunk = items[i : i + chunk_size]
+        try:
+            line_api.push_summaries(cfg.line_token, cfg.line_user_id, chunk)
+            titles = "、".join(x.get("title", "")[:20] for x in chunk)
+            print(f"  LINE 已推播（{len(chunk)} 筆合併）：{titles}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [警告] LINE 推播失敗，保留到下次再送：{exc}")
+            failed.extend(chunk)
+    return failed
+
+
+def process(
+    cfg,
+    video_id: str,
+    info: dict,
+    state: dict | None = None,
+    defer_line: bool = False,
+    line_batch: list[dict] | None = None,
+) -> bool:
     """處理單支影片。Notion 寫入成功回傳 True（LINE 失敗只警告）。
-    defer_line=True 時不立即推播，改排入 state["pending_line"]，等早上 --send-line 統一發送。"""
+    defer_line=True 時不立即推播，改排入 state["pending_line"]，等早上 --send-line 統一發送。
+    line_batch 不為 None 時改加入批次清單，由呼叫端合併為 Carousel 一次推播。"""
     title = info.get("title") or video_id
     url = yt.video_url(video_id)
     print(f"\n=== 處理《{title}》({video_id}，{int(info['duration']) // 60} 分鐘) ===")
@@ -134,37 +158,33 @@ def process(cfg, video_id: str, info: dict, state: dict | None = None, defer_lin
     )
     print(f"  Notion 已建立：{notion_url}")
 
+    line_item = {
+        "type": "summary",
+        "video_id": video_id,
+        "title": title,
+        "tldr": summary["tldr"],
+        "notion_url": notion_url,
+        "video_url": url,
+        "date": summary.get("date", ""),
+        "stocks": [
+            {"name": s.get("name", ""), "stance": s.get("stance", "")}
+            for s in (summary.get("stocks") or [])
+            if isinstance(s, dict)
+        ],
+    }
+
     if defer_line and state is not None:
-        state.setdefault("pending_line", []).append(
-            {
-                "type": "summary",
-                "video_id": video_id,
-                "title": title,
-                "tldr": summary["tldr"],
-                "notion_url": notion_url,
-                "video_url": url,
-                "date": summary.get("date", ""),
-                "stocks": [
-                    {"name": s.get("name", ""), "stance": s.get("stance", "")}
-                    for s in (summary.get("stocks") or [])
-                    if isinstance(s, dict)
-                ],
-            }
-        )
+        state.setdefault("pending_line", []).append(line_item)
         print("  LINE 通知已排入佇列，將於早上發送")
         return True
 
+    if line_batch is not None:
+        line_batch.append(line_item)
+        print("  LINE 通知已加入同批輪播卡片")
+        return True
+
     try:
-        line_api.push_summary(
-            cfg.line_token,
-            cfg.line_user_id,
-            title,
-            summary["tldr"],
-            notion_url,
-            video_url=url,
-            date=summary.get("date", ""),
-            stocks=summary.get("stocks"),
-        )
+        line_api.push_summaries(cfg.line_token, cfg.line_user_id, [line_item])
         print("  LINE 已推播")
     except Exception as exc:  # noqa: BLE001
         print(f"  [警告] LINE 推播失敗（Notion 已完成，不會重複處理）：{exc}")
@@ -179,26 +199,18 @@ def run_send_line(cfg) -> None:
         print("沒有待發送的 LINE 通知")
         return
     print(f"準備發送 {len(queue)} 則 LINE 通知")
-    remaining = []
-    for item in queue:
+    text_items = [x for x in queue if x.get("type") == "text"]
+    summary_items = [x for x in queue if x.get("type") != "text"]
+    remaining: list[dict] = []
+    for item in text_items:
         try:
-            if item.get("type") == "text":
-                line_api.push_text(cfg.line_token, cfg.line_user_id, item["text"])
-            else:
-                line_api.push_summary(
-                    cfg.line_token,
-                    cfg.line_user_id,
-                    item["title"],
-                    item["tldr"],
-                    item["notion_url"],
-                    video_url=item.get("video_url", ""),
-                    date=item.get("date", ""),
-                    stocks=item.get("stocks"),
-                )
-            print(f"  LINE 已推播：{item.get('title') or item.get('text', '')[:30]}")
+            line_api.push_text(cfg.line_token, cfg.line_user_id, item["text"])
+            print(f"  LINE 已推播：{item.get('text', '')[:30]}")
         except Exception as exc:  # noqa: BLE001
             print(f"  [警告] LINE 推播失敗，保留到下次再送：{exc}")
             remaining.append(item)
+    if summary_items:
+        remaining.extend(_send_summary_batches(cfg, summary_items))
     state["pending_line"] = remaining
     save_state(state)
 
@@ -262,9 +274,10 @@ def run_normal(cfg, entries: list[dict], max_videos: int, defer_line: bool = Fal
         print("沒有新的長片/直播存檔需要處理")
         return
 
+    line_batch: list[dict] | None = [] if (not defer_line and len(candidates) > 1) else None
     for vid, info in reversed(candidates):  # 舊 -> 新依序推播
         try:
-            if process(cfg, vid, info, state=state, defer_line=defer_line):
+            if process(cfg, vid, info, state=state, defer_line=defer_line, line_batch=line_batch):
                 state["processed"].append(vid)
         except gemini_api.BudgetExceededError as exc:
             print(f"[預算保護] {exc}")
@@ -275,6 +288,9 @@ def run_normal(cfg, entries: list[dict], max_videos: int, defer_line: bool = Fal
             print(f"[失敗] {vid} 處理失敗，下次排程會重試：{exc}")
         finally:
             save_state(state)
+
+    if line_batch:
+        _send_summary_batches(cfg, line_batch)
 
 
 def run_test_notion(cfg) -> None:
@@ -353,6 +369,7 @@ def main() -> None:
     parser.add_argument("--test-prev", action="store_true", help="測試模式：處理倒數第二部長片/直播存檔，不碰 state.json")
     parser.add_argument("--test-notion", action="store_true", help="免 Gemini 額度：用範例資料直接建立 Notion 頁面，3 秒預覽版面")
     parser.add_argument("--test-line", action="store_true", help="發送一張範例 Flex Message 卡片到 LINE 預覽效果")
+    parser.add_argument("--test-carousel", action="store_true", help="發送 2 張合併 Carousel 輪播卡片到 LINE 預覽效果")
     parser.add_argument("--max", type=int, default=5, help="單次最多處理幾部新影片（預設 5，確保同日直播＋自剪片都能全抓）")
     parser.add_argument("--defer-line", action="store_true", help="分析影片但不立即推播，LINE 通知排入佇列（凌晨排程使用）")
     parser.add_argument("--send-line", action="store_true", help="只發送佇列中的 LINE 通知，不抓影片（早上排程使用）")
@@ -379,6 +396,38 @@ def main() -> None:
             ],
         )
         print("已發送測試 Flex 卡片到 LINE")
+        return
+    if args.test_carousel:
+        line_api.push_summaries(
+            cfg.line_token,
+            cfg.line_user_id,
+            [
+                {
+                    "title": "live加開場直播!黃仁勳回來了？！台股夜盤爆噴2600點！ #黃仁勳",
+                    "tldr": "輝達董事會通過黃仁勳回歸執行長職務，激勵美股費半大漲逾13%、輝達飆漲逾30%，帶動台指期夜盤暴力反彈2600點重返四萬點大關。",
+                    "notion_url": "https://spicy-dart-a36.notion.site/live-2600-4223a637b1378122a4c5e8977c4c1014",
+                    "video_url": "https://www.youtube.com/watch?v=t-g6P7pnfKY",
+                    "date": "2026/11/23",
+                    "stocks": [
+                        {"name": "2330 台積電", "stance": "看多"},
+                        {"name": "2454 聯發科", "stance": "看多"},
+                        {"name": "3189 景碩", "stance": "中立"},
+                    ],
+                },
+                {
+                    "title": "LIVE!夜盤又崩1881點..持股腰斬怎麼辦?",
+                    "tldr": "大盤連續急殺導致融資斷頭風險升高，操作上建議先降槓桿保留現金，等待量縮止穩訊號再分批承接主流權值股。",
+                    "notion_url": "https://spicy-dart-a36.notion.site/4213a637b13780f0ae72efb95a56e3ab",
+                    "video_url": "https://www.youtube.com/watch?v=vrteRDhTwDk",
+                    "date": "2026/11/22",
+                    "stocks": [
+                        {"name": "2308 台達電", "stance": "看多"},
+                        {"name": "3017 奇鋐", "stance": "觀望"},
+                    ],
+                },
+            ],
+        )
+        print("已發送測試 Carousel 輪播卡片到 LINE")
         return
     if args.send_line:
         run_send_line(cfg)

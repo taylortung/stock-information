@@ -9,6 +9,7 @@ CONSUMPTION_URL = "https://api.line.me/v2/bot/message/quota/consumption"
 MAX_LEN = 5000
 LOW_QUOTA_WARN = 30  # 剩餘 <= 30 則時在推播內加註醒目提醒
 MAX_FLEX_STOCKS = 6
+MAX_CAROUSEL_BUBBLES = 10
 
 STANCE_ICON = (
     ("多", "🟢"),
@@ -120,7 +121,14 @@ def _stock_row(stock: dict) -> dict:
     }
 
 
-def build_summary_flex(
+def _clamp_text(text: str, limit: int) -> str:
+    clean = (text or "").strip()
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(limit - 1, 0)] + "…"
+
+
+def build_summary_bubble(
     title: str,
     tldr: str,
     notion_url: str,
@@ -128,17 +136,20 @@ def build_summary_flex(
     date: str = "",
     stocks: list[dict] | None = None,
     quota_line: str = "",
+    badge_suffix: str = "",
+    max_tldr: int = 1000,
 ) -> dict:
-    """建立 LINE Flex Message 卡片（1 則推播額度，支援按鈕與重點個股速覽）。"""
+    """建立單張 LINE Flex Bubble 卡片。"""
     header_top = [
-        {"type": "text", "text": "一綺聊股 · 盤勢速報", "color": "#38BDF8", "size": "xs", "weight": "bold", "flex": 1}
+        {"type": "text", "text": f"一綺聊股 · 盤勢速報{badge_suffix}", "color": "#38BDF8", "size": "xs", "weight": "bold", "flex": 1}
     ]
     if date:
         header_top.append({"type": "text", "text": date, "color": "#94A3B8", "size": "xs", "align": "end", "flex": 0})
 
+    summary_text = _clamp_text(tldr, max_tldr) or "（無摘要）"
     body_contents: list[dict] = [
         {"type": "text", "text": "💡 核心總結", "weight": "bold", "size": "sm", "color": "#0F172A"},
-        {"type": "text", "text": (tldr or "（無摘要）")[:1000], "size": "sm", "color": "#334155", "wrap": True, "margin": "sm"},
+        {"type": "text", "text": summary_text, "size": "sm", "color": "#334155", "wrap": True, "margin": "sm"},
     ]
 
     valid_stocks = [s for s in (stocks or []) if isinstance(s, dict) and s.get("name")]
@@ -187,42 +198,111 @@ def build_summary_flex(
             }
         )
 
-    alt = f"📈 {title}"
-    if len(alt) > 390:
-        alt = alt[:389] + "…"
-
     return {
-        "type": "flex",
-        "altText": alt,
-        "contents": {
-            "type": "bubble",
-            "size": "mega",
-            "header": {
-                "type": "box",
-                "layout": "vertical",
-                "backgroundColor": "#0F172A",
-                "paddingAll": "18px",
-                "spacing": "sm",
-                "contents": [
-                    {"type": "box", "layout": "horizontal", "contents": header_top},
-                    {"type": "text", "text": title[:160], "color": "#FFFFFF", "size": "md", "weight": "bold", "wrap": True, "maxLines": 3},
-                ],
-            },
-            "body": {
-                "type": "box",
-                "layout": "vertical",
-                "paddingAll": "18px",
-                "contents": body_contents,
-            },
-            "footer": {
-                "type": "box",
-                "layout": "vertical",
-                "spacing": "sm",
-                "paddingAll": "14px",
-                "contents": footer_contents,
-            },
+        "type": "bubble",
+        "size": "mega",
+        "header": {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": "#0F172A",
+            "paddingAll": "18px",
+            "spacing": "sm",
+            "contents": [
+                {"type": "box", "layout": "horizontal", "contents": header_top},
+                {"type": "text", "text": title[:160], "color": "#FFFFFF", "size": "md", "weight": "bold", "wrap": True, "maxLines": 3},
+            ],
+        },
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "paddingAll": "18px",
+            "contents": body_contents,
+        },
+        "footer": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "sm",
+            "paddingAll": "14px",
+            "contents": footer_contents,
         },
     }
+
+
+def build_summary_flex(
+    title: str,
+    tldr: str,
+    notion_url: str,
+    video_url: str = "",
+    date: str = "",
+    stocks: list[dict] | None = None,
+    quota_line: str = "",
+) -> dict:
+    """建立單張 LINE Flex Message 卡片（1 則推播額度，支援按鈕與重點個股速覽）。"""
+    alt = _clamp_text(f"📈 {title}", 390)
+    bubble = build_summary_bubble(
+        title=title,
+        tldr=tldr,
+        notion_url=notion_url,
+        video_url=video_url,
+        date=date,
+        stocks=stocks,
+        quota_line=quota_line,
+    )
+    return {"type": "flex", "altText": alt, "contents": bubble}
+
+
+def build_summaries_flex(items: list[dict], quota_line: str = "") -> dict:
+    """1 筆時回傳單張 Bubble；2 筆以上打包為 Carousel 多頁輪播（只扣 1 次推播額度）。"""
+    if len(items) == 1:
+        item = items[0]
+        return build_summary_flex(
+            title=item.get("title", ""),
+            tldr=item.get("tldr", ""),
+            notion_url=item.get("notion_url", ""),
+            video_url=item.get("video_url", ""),
+            date=item.get("date", ""),
+            stocks=item.get("stocks"),
+            quota_line=quota_line,
+        )
+
+    total = len(items)
+    bubbles = [
+        build_summary_bubble(
+            title=item.get("title", ""),
+            tldr=item.get("tldr", ""),
+            notion_url=item.get("notion_url", ""),
+            video_url=item.get("video_url", ""),
+            date=item.get("date", ""),
+            stocks=item.get("stocks"),
+            quota_line=quota_line,
+            badge_suffix=f" ({idx}/{total})",
+            max_tldr=300,
+        )
+        for idx, item in enumerate(items, start=1)
+    ]
+    first_title = items[0].get("title", "") if items else ""
+    alt = _clamp_text(f"📈 今日共 {total} 部新片速報：{first_title}", 390)
+    return {"type": "flex", "altText": alt, "contents": {"type": "carousel", "contents": bubbles}}
+
+
+def push_summaries(token: str, user_id: str, items: list[dict]) -> None:
+    """將多筆影片摘要打包成 1 則 Flex Message（1 筆單卡 / 多筆 Carousel）推播。"""
+    if not items:
+        return
+    batch = items[:MAX_CAROUSEL_BUBBLES]
+    mode, ids = _parse_targets(user_id)
+    quota = get_quota_status(token)
+    if quota and quota.get("remaining") == 0:
+        print("  [警告] LINE 本月免費訊息額度已用盡，推播可能會被官方擋下")
+    delta = len(ids) if mode != "broadcast" else 0
+    quota_line = format_quota_line(quota, delta=delta)
+    flex_msg = build_summaries_flex(batch, quota_line=quota_line)
+    _send_messages(token, user_id, [flex_msg])
+    kind = f"Carousel {len(batch)} 張" if len(batch) > 1 else "單張卡片"
+    if quota_line:
+        print(f"  [{mode} · {kind}] {quota_line.replace(chr(10), ' ｜ ')}")
+    else:
+        print(f"  [{mode} · {kind}] 推播完成")
 
 
 def push_summary(
@@ -235,24 +315,20 @@ def push_summary(
     date: str = "",
     stocks: list[dict] | None = None,
 ) -> None:
-    mode, ids = _parse_targets(user_id)
-    quota = get_quota_status(token)
-    if quota and quota.get("remaining") == 0:
-        print("  [警告] LINE 本月免費訊息額度已用盡，推播可能會被官方擋下")
-    delta = len(ids) if mode != "broadcast" else 0
-    quota_line = format_quota_line(quota, delta=delta)
-    flex_msg = build_summary_flex(
-        title=title,
-        tldr=tldr,
-        notion_url=notion_url,
-        video_url=video_url,
-        date=date,
-        stocks=stocks,
-        quota_line=quota_line,
+    push_summaries(
+        token,
+        user_id,
+        [
+            {
+                "title": title,
+                "tldr": tldr,
+                "notion_url": notion_url,
+                "video_url": video_url,
+                "date": date,
+                "stocks": stocks,
+            }
+        ],
     )
-    _send_messages(token, user_id, [flex_msg])
-    if quota_line:
-        print(f"  [{mode}] {quota_line.replace(chr(10), ' ｜ ')}")
 
 
 def budget_alert_text(month: str, cost_usd: float, limit_usd: float) -> str:
