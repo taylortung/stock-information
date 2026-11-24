@@ -156,9 +156,9 @@ def _stock_section(stocks: list) -> list:
         title = f"{st}｜{name}" if st != "—" else name
         blocks.append(_block("heading_2", _rt(title)))
         if reason:
-            blocks.append(_block("heading_3", _rt("觀點與理由：", bold=True) + _rt_smart(reason)))
+            blocks.append(_block("heading_3", _rt("觀點與理由：", bold=True, color="blue") + _rt_smart(reason)))
         if strategy:
-            blocks.append(_block("heading_3", _rt("操作與價位：", bold=True) + _rt_smart(strategy)))
+            blocks.append(_block("heading_3", _rt("操作與價位：", bold=True, color="orange") + _rt_smart(strategy)))
     return blocks
 
 
