@@ -44,7 +44,7 @@ def _block(kind: str, rich_text: list, **extra) -> dict:
 
 
 def _heading(text: str) -> dict:
-    return _block("heading_2", _rt(text))
+    return _block("heading_1", _rt(text))
 
 
 def _timestamp_link(video_url: str, h_or_m: int, m_or_s: int, s: int | None) -> tuple[int, str]:
@@ -79,8 +79,9 @@ def _prefix(text: str, prefix: str) -> str:
     return text if text.startswith(prefix.strip()) else f"{prefix}{text}"
 
 
-def _stocks_table(stocks: list) -> dict | None:
-    rows = []
+def _stock_blocks(stocks: list) -> list:
+    """手機友善排版：每檔個股用 H3 大標＋全寬條列，取代手機上字體過小的表格。"""
+    blocks = []
     for s in stocks:
         if isinstance(s, dict):
             name = str(s.get("name", "")).strip()
@@ -89,34 +90,16 @@ def _stocks_table(stocks: list) -> dict | None:
             strategy = str(s.get("strategy") or s.get("operation") or "").strip()
         else:
             name, stance, reason, strategy = str(s).strip(), "", "", ""
-        if name:
-            rows.append((name, _stance_cell(stance), reason or "—", strategy or "—"))
-    if not rows:
-        return None
-
-    def row(cells):
-        return {"object": "block", "type": "table_row", "table_row": {"cells": cells}}
-
-    header = row([
-        _rt("標的 / 族群", bold=True),
-        _rt("看法", bold=True),
-        _rt("主持人詳細觀點與理由", bold=True),
-        _rt("操作策略與關鍵價位", bold=True),
-    ])
-    body = [
-        row([_rt(n, bold=True), _rt(st), _rt_smart(r), _rt_smart(op)])
-        for n, st, r, op in rows
-    ]
-    return {
-        "object": "block",
-        "type": "table",
-        "table": {
-            "table_width": 4,
-            "has_column_header": True,
-            "has_row_header": False,
-            "children": [header] + body[:97],  # table children 上限 100
-        },
-    }
+        if not name:
+            continue
+        st = _stance_cell(stance)
+        title = f"{st}｜{name}" if st != "—" else name
+        blocks.append(_block("heading_3", _rt(title)))
+        if reason:
+            blocks.append(_block("bulleted_list_item", _rt("觀點與理由：", bold=True) + _rt_smart(reason)))
+        if strategy:
+            blocks.append(_block("bulleted_list_item", _rt("操作與價位：", bold=True) + _rt_smart(strategy)))
+    return blocks
 
 
 def _clean_list(items) -> list[str]:
@@ -136,12 +119,7 @@ def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = N
     """組合 Notion 頁面區塊。extra 可選：date / key_takeaways / stocks / host_trades / logic / highlights / risks / action。"""
     extra = extra or {}
     blocks = [
-        _block(
-            "callout",
-            _rt("這是劉沛琪這個人最新影片的解析重點整理", bold=True),
-            icon={"type": "emoji", "emoji": "📺"},
-            color="gray_background",
-        )
+        _block("heading_2", _rt("📺 這是劉沛琪這個人最新影片的解析重點整理")),
     ]
 
     if extra.get("date"):
@@ -154,10 +132,10 @@ def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = N
         blocks.append(_heading("📋 主持人核心見解與盤勢觀點"))
         blocks += [_block("numbered_list_item", _rt_smart(t)) for t in takeaways]
 
-    table = _stocks_table(extra.get("stocks") or [])
-    if table:
+    stock_blks = _stock_blocks(extra.get("stocks") or [])
+    if stock_blks:
         blocks.append(_heading("📊 個股 / 族群深度觀點"))
-        blocks.append(table)
+        blocks += stock_blks
 
     host_trades = _clean_list(extra.get("host_trades"))
     if host_trades:
@@ -176,10 +154,11 @@ def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = N
 
     risks = _clean_list(extra.get("risks"))
     if risks:
+        blocks.append(_heading("⚠️ 風險提醒與避開標的"))
         blocks.append(
             _block(
                 "callout",
-                _rt_smart("⚠️ 風險提醒與避開標的\n" + "\n".join(_prefix(r, "❗ ") for r in risks)),
+                _rt_smart("\n".join(_prefix(r, "❗ ") for r in risks)),
                 icon={"type": "emoji", "emoji": "⚠️"},
                 color="red_background",
             )
