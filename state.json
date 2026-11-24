@@ -3,7 +3,8 @@
     "nnup8Ua9spA",
     "TLWWnR7NYWc",
     "vrteRDhTwDk",
-    "IDLcoTHi75E"
+    "IDLcoTHi75E",
+    "t-g6P7pnfKY"
   ],
   "skipped": [
     "e9SMQ-ZbI14",
@@ -16,14 +17,32 @@
     "gaFWOI1x8ww",
     "CHlXvMl0NO4",
     "_y_R7LQx9vc",
-    "HfzAWQio-OY"
+    "HfzAWQio-OY",
+    "v6wISEX6r3E",
+    "3WWarwxYub8",
+    "7cat6pDB7FQ",
+    "awZvaAr7gyY",
+    "PpllCKRaJ2s",
+    "SL_LiygGfx0",
+    "0ClcXNaDwZQ",
+    "0U1OMDn2AAQ",
+    "GLrhXXtRg-k",
+    "OMZAllstQ0M",
+    "9B5vXAkDUbs",
+    "VcR2r3XAuIk",
+    "kY9vfr6VZj8",
+    "giUvzTxmI1M",
+    "TBuEihMVXMc",
+    "7bCS7ok7tgM",
+    "Ax9ElH3KWDk"
   ],
+  "pending_line": [],
   "usage": {
     "month": "2026-11",
-    "cost_usd": 0.0,
-    "input_tokens": 0,
-    "output_tokens": 0,
-    "calls": 0,
+    "cost_usd": 0.167526,
+    "input_tokens": 286014,
+    "output_tokens": 8173,
+    "calls": 3,
     "alerted": false
   }
 }
