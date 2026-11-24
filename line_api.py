@@ -1,7 +1,9 @@
-"""LINE Messaging API：推播 Flex Message 卡片、文字訊息與查詢當月 200 則免費額度。"""
+"""LINE Messaging API：推播（單人 Push / 多人 Multicast / 全員 Broadcast）與查詢當月 200 則免費額度。"""
 import requests
 
 PUSH_URL = "https://api.line.me/v2/bot/message/push"
+MULTICAST_URL = "https://api.line.me/v2/bot/message/multicast"
+BROADCAST_URL = "https://api.line.me/v2/bot/message/broadcast"
 QUOTA_URL = "https://api.line.me/v2/bot/message/quota"
 CONSUMPTION_URL = "https://api.line.me/v2/bot/message/quota/consumption"
 MAX_LEN = 5000
@@ -55,17 +57,41 @@ def format_quota_line(quota: dict | None, delta: int = 0) -> str:
     return line
 
 
+def _parse_targets(user_id: str) -> tuple[str, list[str]]:
+    """解析 LINE_USER_ID：'broadcast'/'all' → 群發，逗號分隔 → 多人，單一 ID → 單推。"""
+    raw = (user_id or "").strip()
+    if raw.lower() in ("broadcast", "all", "*"):
+        return "broadcast", []
+    ids = [part.strip() for part in raw.replace("\n", ",").split(",") if part.strip()]
+    if len(ids) > 1:
+        return "multicast", ids
+    if len(ids) == 1:
+        return "push", ids
+    raise ValueError("LINE_USER_ID 未設定")
+
+
+def _send_messages(token: str, user_id: str, messages: list[dict]) -> tuple[str, int]:
+    """依目標模式發送 LINE 訊息，回傳 (mode, target_count_or_0_for_broadcast)。"""
+    mode, ids = _parse_targets(user_id)
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    if mode == "broadcast":
+        resp = requests.post(BROADCAST_URL, headers=headers, json={"messages": messages}, timeout=30)
+        count = 0
+    elif mode == "multicast":
+        resp = requests.post(MULTICAST_URL, headers=headers, json={"to": ids[:500], "messages": messages}, timeout=30)
+        count = len(ids[:500])
+    else:
+        resp = requests.post(PUSH_URL, headers=headers, json={"to": ids[0], "messages": messages}, timeout=30)
+        count = 1
+    if not resp.ok:
+        raise RuntimeError(f"LINE {mode} 推播失敗 HTTP {resp.status_code}: {resp.text[:500]}")
+    return mode, count
+
+
 def push_text(token: str, user_id: str, text: str) -> None:
     if len(text) > MAX_LEN:
         text = text[: MAX_LEN - 1] + "…"
-    resp = requests.post(
-        PUSH_URL,
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        json={"to": user_id, "messages": [{"type": "text", "text": text}]},
-        timeout=30,
-    )
-    if not resp.ok:
-        raise RuntimeError(f"LINE 推播失敗 HTTP {resp.status_code}: {resp.text[:500]}")
+    _send_messages(token, user_id, [{"type": "text", "text": text}])
 
 
 def _stance_icon(stance: str) -> str:
@@ -209,10 +235,12 @@ def push_summary(
     date: str = "",
     stocks: list[dict] | None = None,
 ) -> None:
+    mode, ids = _parse_targets(user_id)
     quota = get_quota_status(token)
     if quota and quota.get("remaining") == 0:
         print("  [警告] LINE 本月免費訊息額度已用盡，推播可能會被官方擋下")
-    quota_line = format_quota_line(quota, delta=1)
+    delta = len(ids) if mode != "broadcast" else 0
+    quota_line = format_quota_line(quota, delta=delta)
     flex_msg = build_summary_flex(
         title=title,
         tldr=tldr,
@@ -222,16 +250,9 @@ def push_summary(
         stocks=stocks,
         quota_line=quota_line,
     )
-    resp = requests.post(
-        PUSH_URL,
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        json={"to": user_id, "messages": [flex_msg]},
-        timeout=30,
-    )
-    if not resp.ok:
-        raise RuntimeError(f"LINE Flex 推播失敗 HTTP {resp.status_code}: {resp.text[:500]}")
+    _send_messages(token, user_id, [flex_msg])
     if quota_line:
-        print(f"  {quota_line.replace(chr(10), ' ｜ ')}")
+        print(f"  [{mode}] {quota_line.replace(chr(10), ' ｜ ')}")
 
 
 def budget_alert_text(month: str, cost_usd: float, limit_usd: float) -> str:
