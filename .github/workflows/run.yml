@@ -3,9 +3,11 @@ name: stock-yt-bot
 on:
   schedule:
     # GitHub cron 用 UTC 時間（台灣 = UTC+8），且排程常會延遲 5~20 分鐘
-    - cron: "0 19 * * *"    # 台灣 03:00 分析影片（LINE 先排入佇列）
+    - cron: "0 9 * * *"     # 台灣 17:00 抓取白天/下午新片（LINE 排入佇列）
+    - cron: "0 14 * * *"    # 台灣 22:00 發送下午抓到的 LINE（若無新片則不發）
+    - cron: "0 19 * * *"    # 台灣 03:00 分析晚間直播/新片（LINE 先排入佇列）
     - cron: "0 21 * * *"    # 台灣 05:00 補跑（03:00 若因額度/網路失敗會在這次重試）
-    - cron: "45 22 * * *"   # 台灣 06:45 發送 LINE（預留排程延遲，約 7 點前後收到）
+    - cron: "45 22 * * *"   # 台灣 06:45 發送半夜抓到的 LINE（預留排程延遲，約 7 點前後收到）
   workflow_dispatch:          # 可在 Actions 頁面手動觸發
     inputs:
       mode:
@@ -48,7 +50,7 @@ jobs:
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           RUN_MODE: ${{ inputs.mode }}
         run: |
-          if [ "$EVENT_SCHEDULE" = "45 22 * * *" ] || [ "$RUN_MODE" = "send" ]; then
+          if [ "$EVENT_SCHEDULE" = "0 14 * * *" ] || [ "$EVENT_SCHEDULE" = "45 22 * * *" ] || [ "$RUN_MODE" = "send" ]; then
             python main.py --send-line
           elif [ -n "$EVENT_SCHEDULE" ] || [ "$RUN_MODE" = "analyze" ]; then
             python main.py --defer-line

@@ -5,11 +5,13 @@ import requests
 
 PAGES_URL = "https://api.notion.com/v1/pages"
 BLOCKS_URL = "https://api.notion.com/v1/blocks/{block_id}/children"
+DBS_URL = "https://api.notion.com/v1/databases/{db_id}"
 NOTION_VERSION = "2022-06-28"
 MAX_TEXT = 2000   # 單一 rich_text 上限
 MAX_CHILDREN = 100  # 單次 children 上限
 TOP_POINTS = 0  # 時間軸全部收在折疊區塊，點擊即可一鍵展開
 OVERVIEW_THRESHOLD = 3  # 超過 3 檔個股時，自動在上方加入 3 欄快速總覽表
+_DB_PROPS_CACHE: dict[str, set[str]] = {}
 
 TS_RE = re.compile(r"^\s*\[(\d+):(\d{1,2})(?::(\d{1,2}))?\]\s*")
 TOKEN_RE = re.compile(r"(\*\*[^*]+\*\*|【[^】]+】)")
@@ -276,6 +278,35 @@ def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = N
     return blocks
 
 
+def _iso_date(raw: str | None) -> str | None:
+    s = str(raw or "").strip().replace("/", "-")
+    return s if re.match(r"^\d{4}-\d{2}-\d{2}$", s) else None
+
+
+def _ensure_db_properties(headers: dict, db_id: str) -> set[str]:
+    """確保 Notion 資料庫具備「日期」與「影片連結」欄位（若無則自動補上）。"""
+    if db_id in _DB_PROPS_CACHE:
+        return _DB_PROPS_CACHE[db_id]
+    try:
+        r = requests.get(DBS_URL.format(db_id=db_id), headers=headers, timeout=20)
+        if not r.ok:
+            return set()
+        props = set((r.json().get("properties") or {}).keys())
+        missing: dict = {}
+        if "日期" not in props:
+            missing["日期"] = {"date": {}}
+        if "影片連結" not in props:
+            missing["影片連結"] = {"url": {}}
+        if missing:
+            pr = requests.patch(DBS_URL.format(db_id=db_id), headers=headers, json={"properties": missing}, timeout=20)
+            if pr.ok:
+                props.update(missing.keys())
+        _DB_PROPS_CACHE[db_id] = props
+        return props
+    except Exception:  # noqa: BLE001 - 資料庫欄位檢查失敗不應阻斷建頁
+        return set()
+
+
 def create_page(
     token: str,
     db_id: str,
@@ -291,10 +322,18 @@ def create_page(
         "Notion-Version": NOTION_VERSION,
         "Content-Type": "application/json",
     }
+    db_props = _ensure_db_properties(headers, db_id)
+    properties: dict = {"名稱": {"title": _rt(title)}}
+    iso = _iso_date((extra or {}).get("date"))
+    if "日期" in db_props and iso:
+        properties["日期"] = {"date": {"start": iso}}
+    if "影片連結" in db_props and video_url:
+        properties["影片連結"] = {"url": video_url}
+
     blocks = _build_blocks(tldr, points, video_url, extra)
     body = {
         "parent": {"database_id": db_id},
-        "properties": {"名稱": {"title": _rt(title)}},
+        "properties": properties,
         "children": blocks[:MAX_CHILDREN],
     }
     resp = requests.post(PAGES_URL, headers=headers, json=body, timeout=30)
