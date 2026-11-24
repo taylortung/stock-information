@@ -131,10 +131,10 @@ def build_summary_flex(
 ) -> dict:
     """建立 LINE Flex Message 卡片（1 則推播額度，支援按鈕與重點個股速覽）。"""
     header_top = [
-        {"type": "text", "text": "一綺聊股 · 盤勢速報", "color": "#38BDF8", "size": "xs", "weight": "bold", "flex": 3}
+        {"type": "text", "text": "一綺聊股 · 盤勢速報", "color": "#38BDF8", "size": "xs", "weight": "bold", "flex": 1}
     ]
     if date:
-        header_top.append({"type": "text", "text": date, "color": "#94A3B8", "size": "xs", "align": "end", "flex": 1})
+        header_top.append({"type": "text", "text": date, "color": "#94A3B8", "size": "xs", "align": "end", "flex": 0})
 
     body_contents: list[dict] = [
         {"type": "text", "text": "💡 核心總結", "weight": "bold", "size": "sm", "color": "#0F172A"},
