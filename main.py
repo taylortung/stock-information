@@ -208,9 +208,8 @@ def process(
     return True
 
 
-def run_send_line(cfg) -> None:
-    """只發送佇列中的 LINE 通知（早上 7 點排程使用），不抓影片、不呼叫 Gemini。"""
-    state = load_state()
+def _flush_pending_line(cfg, state: dict) -> None:
+    """將 state['pending_line'] 中的通知一次發送（多支影片自動合併為 Carousel）並更新 state.json。"""
     queue = state.get("pending_line") or []
     if not queue:
         print("沒有待發送的 LINE 通知")
@@ -230,6 +229,12 @@ def run_send_line(cfg) -> None:
         remaining.extend(_send_summary_batches(cfg, summary_items))
     state["pending_line"] = remaining
     save_state(state)
+
+
+def run_send_line(cfg) -> None:
+    """只發送佇列中的 LINE 通知（早上 7 點排程使用），不抓影片、不呼叫 Gemini。"""
+    state = load_state()
+    _flush_pending_line(cfg, state)
 
 
 # ---------------- 主流程 ----------------
@@ -289,12 +294,13 @@ def run_normal(cfg, entries: list[dict], max_videos: int, defer_line: bool = Fal
 
     if not candidates:
         print("沒有新的長片/直播存檔需要處理")
+        if not defer_line and state.get("pending_line"):
+            _flush_pending_line(cfg, state)
         return
 
-    line_batch: list[dict] | None = [] if (not defer_line and len(candidates) > 1) else None
-    for vid, info in reversed(candidates):  # 舊 -> 新依序推播
+    for vid, info in reversed(candidates):  # 舊 -> 新依序處理並加入 pending_line
         try:
-            if process(cfg, vid, info, state=state, defer_line=defer_line, line_batch=line_batch):
+            if process(cfg, vid, info, state=state, defer_line=True):
                 state["processed"].append(vid)
         except gemini_api.BudgetExceededError as exc:
             print(f"[預算保護] {exc}")
@@ -306,8 +312,8 @@ def run_normal(cfg, entries: list[dict], max_videos: int, defer_line: bool = Fal
         finally:
             save_state(state)
 
-    if line_batch:
-        _send_summary_batches(cfg, line_batch)
+    if not defer_line:
+        _flush_pending_line(cfg, state)
 
 
 def run_test_notion(cfg) -> None:
