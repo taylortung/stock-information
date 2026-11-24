@@ -136,13 +136,35 @@ def process(cfg, video_id: str, info: dict, state: dict | None = None, defer_lin
 
     if defer_line and state is not None:
         state.setdefault("pending_line", []).append(
-            {"type": "summary", "video_id": video_id, "title": title, "tldr": summary["tldr"], "notion_url": notion_url}
+            {
+                "type": "summary",
+                "video_id": video_id,
+                "title": title,
+                "tldr": summary["tldr"],
+                "notion_url": notion_url,
+                "video_url": url,
+                "date": summary.get("date", ""),
+                "stocks": [
+                    {"name": s.get("name", ""), "stance": s.get("stance", "")}
+                    for s in (summary.get("stocks") or [])
+                    if isinstance(s, dict)
+                ],
+            }
         )
         print("  LINE 通知已排入佇列，將於早上發送")
         return True
 
     try:
-        line_api.push_summary(cfg.line_token, cfg.line_user_id, title, summary["tldr"], notion_url)
+        line_api.push_summary(
+            cfg.line_token,
+            cfg.line_user_id,
+            title,
+            summary["tldr"],
+            notion_url,
+            video_url=url,
+            date=summary.get("date", ""),
+            stocks=summary.get("stocks"),
+        )
         print("  LINE 已推播")
     except Exception as exc:  # noqa: BLE001
         print(f"  [警告] LINE 推播失敗（Notion 已完成，不會重複處理）：{exc}")
@@ -163,7 +185,16 @@ def run_send_line(cfg) -> None:
             if item.get("type") == "text":
                 line_api.push_text(cfg.line_token, cfg.line_user_id, item["text"])
             else:
-                line_api.push_summary(cfg.line_token, cfg.line_user_id, item["title"], item["tldr"], item["notion_url"])
+                line_api.push_summary(
+                    cfg.line_token,
+                    cfg.line_user_id,
+                    item["title"],
+                    item["tldr"],
+                    item["notion_url"],
+                    video_url=item.get("video_url", ""),
+                    date=item.get("date", ""),
+                    stocks=item.get("stocks"),
+                )
             print(f"  LINE 已推播：{item.get('title') or item.get('text', '')[:30]}")
         except Exception as exc:  # noqa: BLE001
             print(f"  [警告] LINE 推播失敗，保留到下次再送：{exc}")
@@ -321,6 +352,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="一綺聊股 YouTube 財經摘要機器人")
     parser.add_argument("--test-prev", action="store_true", help="測試模式：處理倒數第二部長片/直播存檔，不碰 state.json")
     parser.add_argument("--test-notion", action="store_true", help="免 Gemini 額度：用範例資料直接建立 Notion 頁面，3 秒預覽版面")
+    parser.add_argument("--test-line", action="store_true", help="發送一張範例 Flex Message 卡片到 LINE 預覽效果")
     parser.add_argument("--max", type=int, default=5, help="單次最多處理幾部新影片（預設 5，確保同日直播＋自剪片都能全抓）")
     parser.add_argument("--defer-line", action="store_true", help="分析影片但不立即推播，LINE 通知排入佇列（凌晨排程使用）")
     parser.add_argument("--send-line", action="store_true", help="只發送佇列中的 LINE 通知，不抓影片（早上排程使用）")
@@ -329,6 +361,24 @@ def main() -> None:
     cfg = load_config()
     if args.test_notion:
         run_test_notion(cfg)
+        return
+    if args.test_line:
+        line_api.push_summary(
+            cfg.line_token,
+            cfg.line_user_id,
+            "live加開場直播!黃仁勳回來了？！台股夜盤爆噴2600點！ #黃仁勳",
+            "輝達董事會通過黃仁勳回歸執行長職務，激勵美股費半大漲逾13%、輝達飆漲逾30%，帶動台指期夜盤暴力反彈2600點重返四萬點大關。",
+            "https://spicy-dart-a36.notion.site/live-2600-4223a637b1378122a4c5e8977c4c1014",
+            video_url="https://www.youtube.com/watch?v=t-g6P7pnfKY",
+            date="2026/11/23",
+            stocks=[
+                {"name": "2330 台積電", "stance": "看多"},
+                {"name": "2454 聯發科", "stance": "看多"},
+                {"name": "2383 台光電", "stance": "看多"},
+                {"name": "3189 景碩", "stance": "中立"},
+            ],
+        )
+        print("已發送測試 Flex 卡片到 LINE")
         return
     if args.send_line:
         run_send_line(cfg)

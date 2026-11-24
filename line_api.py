@@ -1,4 +1,4 @@
-"""LINE Messaging API：推播文字訊息與查詢當月 200 則免費額度。"""
+"""LINE Messaging API：推播 Flex Message 卡片、文字訊息與查詢當月 200 則免費額度。"""
 import requests
 
 PUSH_URL = "https://api.line.me/v2/bot/message/push"
@@ -6,6 +6,17 @@ QUOTA_URL = "https://api.line.me/v2/bot/message/quota"
 CONSUMPTION_URL = "https://api.line.me/v2/bot/message/quota/consumption"
 MAX_LEN = 5000
 LOW_QUOTA_WARN = 30  # 剩餘 <= 30 則時在推播內加註醒目提醒
+MAX_FLEX_STOCKS = 6
+
+STANCE_ICON = (
+    ("多", "🟢"),
+    ("買", "🟢"),
+    ("空", "🔴"),
+    ("賣", "🔴"),
+    ("避", "🔴"),
+    ("觀望", "🟡"),
+    ("中立", "🟡"),
+)
 
 
 def get_quota_status(token: str) -> dict | None:
@@ -57,15 +68,168 @@ def push_text(token: str, user_id: str, text: str) -> None:
         raise RuntimeError(f"LINE 推播失敗 HTTP {resp.status_code}: {resp.text[:500]}")
 
 
-def push_summary(token: str, user_id: str, title: str, tldr: str, notion_url: str) -> None:
+def _stance_icon(stance: str) -> str:
+    for icon in ("🟢", "🔴", "🟡"):
+        if icon in stance:
+            return icon
+    for key, icon in STANCE_ICON:
+        if key in stance:
+            return icon
+    return "⚪"
+
+
+def _stock_row(stock: dict) -> dict:
+    name = str(stock.get("name") or "").strip() or "未命名標的"
+    stance = str(stock.get("stance") or "").strip()
+    icon = _stance_icon(stance)
+    clean_stance = stance.replace("🟢", "").replace("🔴", "").replace("🟡", "").strip() or "—"
+    return {
+        "type": "box",
+        "layout": "horizontal",
+        "contents": [
+            {"type": "text", "text": f"{icon} {name}", "size": "sm", "color": "#1E293B", "weight": "bold", "flex": 3, "wrap": True},
+            {"type": "text", "text": clean_stance, "size": "xs", "color": "#64748B", "align": "end", "gravity": "center", "flex": 1},
+        ],
+        "spacing": "sm",
+    }
+
+
+def build_summary_flex(
+    title: str,
+    tldr: str,
+    notion_url: str,
+    video_url: str = "",
+    date: str = "",
+    stocks: list[dict] | None = None,
+    quota_line: str = "",
+) -> dict:
+    """建立 LINE Flex Message 卡片（1 則推播額度，支援按鈕與重點個股速覽）。"""
+    header_top = [
+        {"type": "text", "text": "一綺聊股 · 盤勢速報", "color": "#38BDF8", "size": "xs", "weight": "bold", "flex": 3}
+    ]
+    if date:
+        header_top.append({"type": "text", "text": date, "color": "#94A3B8", "size": "xs", "align": "end", "flex": 1})
+
+    body_contents: list[dict] = [
+        {"type": "text", "text": "💡 核心總結", "weight": "bold", "size": "sm", "color": "#0F172A"},
+        {"type": "text", "text": (tldr or "（無摘要）")[:1000], "size": "sm", "color": "#334155", "wrap": True, "margin": "sm"},
+    ]
+
+    valid_stocks = [s for s in (stocks or []) if isinstance(s, dict) and s.get("name")]
+    if valid_stocks:
+        body_contents.append({"type": "separator", "margin": "lg"})
+        body_contents.append(
+            {"type": "text", "text": "📊 焦點個股方向", "weight": "bold", "size": "sm", "color": "#0F172A", "margin": "lg"}
+        )
+        stock_box_items = [_stock_row(s) for s in valid_stocks[:MAX_FLEX_STOCKS]]
+        if len(valid_stocks) > MAX_FLEX_STOCKS:
+            extra_n = len(valid_stocks) - MAX_FLEX_STOCKS
+            stock_box_items.append(
+                {"type": "text", "text": f"…另有 {extra_n} 檔個股，請開啟 Notion 查看完整分析", "size": "xs", "color": "#64748B", "wrap": True}
+            )
+        body_contents.append({"type": "box", "layout": "vertical", "margin": "sm", "spacing": "sm", "contents": stock_box_items})
+
+    footer_contents: list[dict] = [
+        {
+            "type": "button",
+            "style": "primary",
+            "color": "#0284C7",
+            "height": "sm",
+            "action": {"type": "uri", "label": "📝 開啟完整 Notion 筆記", "uri": notion_url},
+        }
+    ]
+    if video_url:
+        footer_contents.append(
+            {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "action": {"type": "uri", "label": "📺 前往 YouTube 原片", "uri": video_url},
+            }
+        )
+    if quota_line:
+        is_warn = "⚠️" in quota_line
+        footer_contents.append(
+            {
+                "type": "text",
+                "text": quota_line,
+                "size": "xxs",
+                "color": "#DC2626" if is_warn else "#64748B",
+                "align": "center",
+                "wrap": True,
+                "margin": "sm",
+            }
+        )
+
+    alt = f"📈 {title}"
+    if len(alt) > 390:
+        alt = alt[:389] + "…"
+
+    return {
+        "type": "flex",
+        "altText": alt,
+        "contents": {
+            "type": "bubble",
+            "size": "mega",
+            "header": {
+                "type": "box",
+                "layout": "vertical",
+                "backgroundColor": "#0F172A",
+                "paddingAll": "18px",
+                "spacing": "sm",
+                "contents": [
+                    {"type": "box", "layout": "horizontal", "contents": header_top},
+                    {"type": "text", "text": title[:160], "color": "#FFFFFF", "size": "md", "weight": "bold", "wrap": True, "maxLines": 3},
+                ],
+            },
+            "body": {
+                "type": "box",
+                "layout": "vertical",
+                "paddingAll": "18px",
+                "contents": body_contents,
+            },
+            "footer": {
+                "type": "box",
+                "layout": "vertical",
+                "spacing": "sm",
+                "paddingAll": "14px",
+                "contents": footer_contents,
+            },
+        },
+    }
+
+
+def push_summary(
+    token: str,
+    user_id: str,
+    title: str,
+    tldr: str,
+    notion_url: str,
+    video_url: str = "",
+    date: str = "",
+    stocks: list[dict] | None = None,
+) -> None:
     quota = get_quota_status(token)
     if quota and quota.get("remaining") == 0:
         print("  [警告] LINE 本月免費訊息額度已用盡，推播可能會被官方擋下")
     quota_line = format_quota_line(quota, delta=1)
-    text = f"📈 {title}\n\n💡 核心總結\n{tldr}\n\n📝 完整整理（Notion）\n{notion_url}"
-    if quota_line:
-        text += f"\n\n{quota_line}"
-    push_text(token, user_id, text)
+    flex_msg = build_summary_flex(
+        title=title,
+        tldr=tldr,
+        notion_url=notion_url,
+        video_url=video_url,
+        date=date,
+        stocks=stocks,
+        quota_line=quota_line,
+    )
+    resp = requests.post(
+        PUSH_URL,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        json={"to": user_id, "messages": [flex_msg]},
+        timeout=30,
+    )
+    if not resp.ok:
+        raise RuntimeError(f"LINE Flex 推播失敗 HTTP {resp.status_code}: {resp.text[:500]}")
     if quota_line:
         print(f"  {quota_line.replace(chr(10), ' ｜ ')}")
 
