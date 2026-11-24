@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 import os
 import sys
+import time
 
 import gemini_api
 import line_api
@@ -91,6 +92,16 @@ def inspect(entry: dict, api_info: dict | None = None):
         except Exception as exc:  # noqa: BLE001
             print(f"[跳過] {vid} 無法取得 metadata：{str(exc)[:150]}")
             return None, None
+    # 若剛關播正處於 YouTube 後台轉檔 (post_live)，等待最多 2 次（每次 90 秒）讓轉檔完成即可當場分析
+    for wait_round in range(2):
+        if info.get("live_status") != "post_live":
+            break
+        print(f"[轉檔等待] 《{info.get('title') or entry['title']}》({vid}) 剛結束直播正在轉檔 (post_live)，等待 90 秒後重試 ({wait_round + 1}/2)...")
+        time.sleep(90)
+        try:
+            info = yt.get_video_info(vid)
+        except Exception:  # noqa: BLE001
+            break
     if not info.get("published_at") and entry.get("published"):
         info = {**info, "published_at": entry["published"]}
     if not info.get("channel_name") and entry.get("channel_name"):
