@@ -208,12 +208,13 @@ def process(
     return True
 
 
-def _flush_pending_line(cfg, state: dict) -> None:
-    """將 state['pending_line'] 中的通知一次發送（多支影片自動合併為 Carousel）並更新 state.json。"""
+def _flush_pending_line(cfg, state: dict) -> bool:
+    """將 state['pending_line'] 中的通知一次發送（多支影片自動合併為 Carousel）並更新 state.json。
+    全部成功回傳 True；若有失敗項目保留在佇列中並回傳 False。"""
     queue = state.get("pending_line") or []
     if not queue:
         print("沒有待發送的 LINE 通知")
-        return
+        return True
     print(f"準備發送 {len(queue)} 則 LINE 通知")
     text_items = [x for x in queue if x.get("type") == "text"]
     summary_items = [x for x in queue if x.get("type") != "text"]
@@ -229,12 +230,14 @@ def _flush_pending_line(cfg, state: dict) -> None:
         remaining.extend(_send_summary_batches(cfg, summary_items))
     state["pending_line"] = remaining
     save_state(state)
+    return len(remaining) == 0
 
 
 def run_send_line(cfg) -> None:
     """只發送佇列中的 LINE 通知（早上 7 點排程使用），不抓影片、不呼叫 Gemini。"""
     state = load_state()
-    _flush_pending_line(cfg, state)
+    if not _flush_pending_line(cfg, state):
+        sys.exit(1)
 
 
 # ---------------- 主流程 ----------------
@@ -295,9 +298,11 @@ def run_normal(cfg, entries: list[dict], max_videos: int, defer_line: bool = Fal
     if not candidates:
         print("沒有新的長片/直播存檔需要處理")
         if not defer_line and state.get("pending_line"):
-            _flush_pending_line(cfg, state)
+            if not _flush_pending_line(cfg, state):
+                sys.exit(1)
         return
 
+    had_error = False
     for vid, info in reversed(candidates):  # 舊 -> 新依序處理並加入 pending_line
         try:
             if process(cfg, vid, info, state=state, defer_line=True):
@@ -308,12 +313,17 @@ def run_normal(cfg, entries: list[dict], max_videos: int, defer_line: bool = Fal
             _notify_budget_stop(cfg, state, defer_line)
             break
         except Exception as exc:  # noqa: BLE001
+            had_error = True
             print(f"[失敗] {vid} 處理失敗，下次排程會重試：{exc}")
         finally:
             save_state(state)
 
     if not defer_line:
-        _flush_pending_line(cfg, state)
+        if not _flush_pending_line(cfg, state):
+            had_error = True
+
+    if had_error:
+        sys.exit(1)
 
 
 def run_test_notion(cfg) -> None:
