@@ -240,4 +240,4 @@ def create_page(
         )
         if not r.ok:
             raise RuntimeError(f"Notion 追加內容失敗 HTTP {r.status_code}: {r.text[:500]}")
-    return page["url"]
+    return page.get("public_url") or page["url"]

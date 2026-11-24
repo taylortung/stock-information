@@ -8,8 +8,9 @@ import requests
 import yt_dlp
 
 RSS_URL = "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+PLAYLIST_RSS_URL = "https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"
 YT_API_URL = "https://www.googleapis.com/youtube/v3/videos"
-MIN_DURATION = 300  # 秒，小於此長度視為短影片
+MIN_DURATION = 180  # 秒，3 分鐘以下視為短影片/Shorts（讓 3~5 分鐘自剪片也能分析）
 TZ_TW = timezone(timedelta(hours=8))
 
 NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
@@ -18,7 +19,7 @@ NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/s
 OK = "ok"
 LIVE = "live"          # 仍在直播（或剛結束尚在處理）
 UPCOMING = "upcoming"  # 尚未開始的直播/首播
-SHORT = "short"        # Shorts 或 < 300 秒
+SHORT = "short"        # Shorts 或 < 180 秒
 UNKNOWN = "unknown"    # 無法取得片長（不寫入 skipped，避免誤判）
 
 
@@ -26,9 +27,8 @@ def video_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-def fetch_rss_entries(channel_id: str) -> list[dict]:
-    """回傳頻道 RSS 內的影片（新 -> 舊）：[{id, title, published}]"""
-    resp = requests.get(RSS_URL.format(channel_id=channel_id), timeout=30)
+def _parse_feed(url: str) -> list[dict]:
+    resp = requests.get(url, timeout=30)
     resp.raise_for_status()
     root = ET.fromstring(resp.content)
     entries = []
@@ -39,6 +39,39 @@ def fetch_rss_entries(channel_id: str) -> list[dict]:
         if vid:
             entries.append({"id": vid, "title": title, "published": published})
     return entries
+
+
+def fetch_rss_entries(channel_id: str) -> list[dict]:
+    """同時抓取頻道 RSS、一般長片(UULF)、直播存檔(UULV)並標記 Shorts(UUSH)，合併去重（新 -> 舊）。"""
+    feeds = [_parse_feed(RSS_URL.format(channel_id=channel_id))]
+    short_ids: set[str] = set()
+
+    if channel_id.startswith("UC"):
+        suffix = channel_id[2:]
+        for prefix in ("UULF", "UULV"):
+            try:
+                feeds.append(_parse_feed(PLAYLIST_RSS_URL.format(playlist_id=f"{prefix}{suffix}")))
+            except Exception:  # noqa: BLE001 - 頻道若無該類清單可能 404，忽略即可
+                pass
+        try:
+            short_ids = {e["id"] for e in _parse_feed(PLAYLIST_RSS_URL.format(playlist_id=f"UUSH{suffix}"))}
+        except Exception:  # noqa: BLE001
+            pass
+
+    merged: dict[str, dict] = {}
+    for feed in feeds:
+        for item in feed:
+            vid = item["id"]
+            existing = merged.get(vid)
+            if existing is None:
+                merged[vid] = {**item, "is_short": vid in short_ids}
+            else:
+                if not existing["title"] and item["title"]:
+                    existing["title"] = item["title"]
+                if not existing["published"] and item["published"]:
+                    existing["published"] = item["published"]
+
+    return sorted(merged.values(), key=lambda x: x.get("published") or "", reverse=True)
 
 
 def _parse_iso_duration(iso: str) -> Optional[int]:
@@ -84,30 +117,43 @@ def fetch_videos_via_api(api_key: str, video_ids: list[str]) -> dict[str, dict]:
     return result
 
 
-def extract_date(info: dict, entry: dict | None = None) -> str:
-    """解析影片發佈日期（台灣時間 UTC+8，格式 YYYY/MM/DD）。"""
+def _parse_dt(info: dict, entry: dict | None = None) -> Optional[datetime]:
     raw_iso = str(info.get("published_at") or (entry or {}).get("published") or "").strip()
     if raw_iso:
         try:
             dt = datetime.fromisoformat(raw_iso.replace("Z", "+00:00"))
-            if dt.tzinfo is not None:
-                dt = dt.astimezone(TZ_TW)
-            return dt.strftime("%Y/%m/%d")
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=TZ_TW)
         except ValueError:
             pass
 
     upload_date = str(info.get("upload_date") or "").strip()
     if len(upload_date) == 8 and upload_date.isdigit():
-        return f"{upload_date[:4]}/{upload_date[4:6]}/{upload_date[6:8]}"
+        try:
+            return datetime.strptime(upload_date, "%Y%m%d").replace(tzinfo=TZ_TW)
+        except ValueError:
+            pass
 
     ts = info.get("timestamp") or info.get("release_timestamp")
     if ts is not None:
         try:
-            return datetime.fromtimestamp(float(ts), tz=TZ_TW).strftime("%Y/%m/%d")
+            return datetime.fromtimestamp(float(ts), tz=TZ_TW)
         except (TypeError, ValueError, OSError):
             pass
+    return None
 
-    return datetime.now(TZ_TW).strftime("%Y/%m/%d")
+
+def extract_date(info: dict, entry: dict | None = None) -> str:
+    """解析影片發佈日期（台灣時間 UTC+8，格式 YYYY/MM/DD）。"""
+    dt = _parse_dt(info, entry)
+    return (dt.astimezone(TZ_TW) if dt else datetime.now(TZ_TW)).strftime("%Y/%m/%d")
+
+
+def is_within_days(info: dict, entry: dict | None = None, days: int = 7) -> bool:
+    """判斷影片是否在最近 N 天內發佈（避免 UULF/UULV 撈出陳年舊片）；無法解析時間時回傳 True。"""
+    dt = _parse_dt(info, entry)
+    if dt is None:
+        return True
+    return datetime.now(timezone.utc) - dt.astimezone(timezone.utc) <= timedelta(days=days)
 
 
 def get_video_info(video_id: str) -> dict:
@@ -123,12 +169,14 @@ def get_video_info(video_id: str) -> dict:
         return ydl.extract_info(video_url(video_id), download=False)
 
 
-def classify_video(info: dict) -> str:
+def classify_video(info: dict, entry: dict | None = None) -> str:
     status = info.get("live_status")
     if info.get("is_live") is True or status in ("is_live", "post_live"):
         return LIVE
     if status == "is_upcoming":
         return UPCOMING
+    if (entry or {}).get("is_short"):
+        return SHORT
     duration = info.get("duration")
     if duration is None or duration <= 0:
         return UNKNOWN

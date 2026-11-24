@@ -85,7 +85,7 @@ def inspect(entry: dict, api_info: dict | None = None):
             return None, None
     if not info.get("published_at") and entry.get("published"):
         info = {**info, "published_at": entry["published"]}
-    kind = yt.classify_video(info)
+    kind = yt.classify_video(info, entry)
     title = info.get("title") or entry["title"]
     if kind == yt.LIVE:
         print(f"[直播中] 《{title}》({vid}) 仍在直播，等待下次排程再處理")
@@ -159,6 +159,10 @@ def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
         f"本月 ({usage['month']}) Gemini 累計估算花費："
         f"${usage['cost_usd']:.4f} / ${gemini_api.MONTHLY_BUDGET_LIMIT_USD:.2f} USD"
     )
+    line_quota = line_api.get_quota_status(cfg.line_token)
+    if line_quota:
+        print(line_api.format_quota_line(line_quota, delta=0).replace("\n", " ｜ "))
+
     if usage["cost_usd"] >= gemini_api.MONTHLY_BUDGET_LIMIT_USD:
         _notify_budget_stop(cfg, state)
         return
@@ -169,6 +173,10 @@ def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
     for idx, entry in enumerate(pending):
         vid = entry["id"]
         kind, info = inspect(entry, meta_map.get(vid))
+        if kind is not None and not yt.is_within_days(info, entry, days=7):
+            state["skipped"].append(vid)
+            print(f"[過期略過] 《{info.get('title') or entry['title']}》({vid}) 發佈超過 7 天，記入 skipped")
+            continue
         if kind == yt.SHORT:
             state["skipped"].append(vid)  # Shorts / 短片不會變長，之後不用再查
         elif kind == yt.OK:
@@ -275,7 +283,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="一綺聊股 YouTube 財經摘要機器人")
     parser.add_argument("--test-prev", action="store_true", help="測試模式：處理倒數第二部長片/直播存檔，不碰 state.json")
     parser.add_argument("--test-notion", action="store_true", help="免 Gemini 額度：用範例資料直接建立 Notion 頁面，3 秒預覽版面")
-    parser.add_argument("--max", type=int, default=3, help="單次最多處理幾部新影片（預設 3，避免首次執行洗版）")
+    parser.add_argument("--max", type=int, default=5, help="單次最多處理幾部新影片（預設 5，確保同日直播＋自剪片都能全抓）")
     args = parser.parse_args()
 
     cfg = load_config()
