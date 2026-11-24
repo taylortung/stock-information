@@ -6,6 +6,24 @@
     "IDLcoTHi75E"
   ],
   "skipped": [
-    "e9SMQ-ZbI14"
-  ]
+    "e9SMQ-ZbI14",
+    "kj4JFYI87aM",
+    "z4C1xTYF8f0",
+    "Lop-b8_NAD8",
+    "ksN-v31E8dM",
+    "kYCnHkycfYM",
+    "z2U2DOgWmgc",
+    "gaFWOI1x8ww",
+    "CHlXvMl0NO4",
+    "_y_R7LQx9vc",
+    "HfzAWQio-OY"
+  ],
+  "usage": {
+    "month": "2026-11",
+    "cost_usd": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "calls": 0,
+    "alerted": false
+  }
 }

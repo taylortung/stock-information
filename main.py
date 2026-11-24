@@ -5,6 +5,7 @@
     python main.py --test-prev     # 測試：抓倒數第二部長片/直播存檔，不檢查也不寫 state.json
 """
 import argparse
+from datetime import datetime
 import json
 import sys
 
@@ -18,18 +19,46 @@ STATE_FILE = BASE_DIR / "state.json"
 
 
 # ---------------- state.json ----------------
+def current_month() -> str:
+    return datetime.now(yt.TZ_TW).strftime("%Y-%m")
+
+
 def load_state() -> dict:
+    raw_usage = None
+    processed, skipped = [], []
     if STATE_FILE.exists():
         try:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            return {"processed": list(data.get("processed", [])), "skipped": list(data.get("skipped", []))}
+            processed = list(data.get("processed", []))
+            skipped = list(data.get("skipped", []))
+            raw_usage = data.get("usage")
         except json.JSONDecodeError:
             print("[警告] state.json 格式錯誤，視為空白狀態")
-    return {"processed": [], "skipped": []}
+    usage = gemini_api.set_usage_state(raw_usage, current_month())
+    return {"processed": processed, "skipped": skipped, "usage": usage}
 
 
 def save_state(state: dict) -> None:
+    state["usage"] = gemini_api.get_usage_state()
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _notify_budget_stop(cfg, state: dict) -> None:
+    usage = gemini_api.get_usage_state()
+    limit = gemini_api.MONTHLY_BUDGET_LIMIT_USD
+    print(
+        f"[預算保護] 本月 ({usage['month']}) 累計估算花費已達 ${usage['cost_usd']:.4f} USD"
+        f"（安全上限 ${limit:.2f} USD，保留 $1 緩衝），自動暫停處理新影片"
+    )
+    if not usage.get("alerted"):
+        try:
+            line_api.push_budget_alert(cfg.line_token, cfg.line_user_id, usage["month"], usage["cost_usd"], limit)
+            usage["alerted"] = True
+            gemini_api.set_usage_state(usage, usage["month"])
+            save_state(state)
+            print("  LINE 已推播額度上限通知")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [警告] LINE 額度通知推播失敗：{exc}")
 
 
 # ---------------- 影片篩選 ----------------
@@ -125,10 +154,19 @@ def run_test_prev(cfg, entries: list[dict]) -> None:
 
 def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
     state = load_state()
+    usage = state["usage"]
+    print(
+        f"本月 ({usage['month']}) Gemini 累計估算花費："
+        f"${usage['cost_usd']:.4f} / ${gemini_api.MONTHLY_BUDGET_LIMIT_USD:.2f} USD"
+    )
+    if usage["cost_usd"] >= gemini_api.MONTHLY_BUDGET_LIMIT_USD:
+        _notify_budget_stop(cfg, state)
+        return
+
     pending = [e for e in entries if e["id"] not in state["processed"] and e["id"] not in state["skipped"]]
     meta_map = prefetch_metadata(cfg, pending)
     candidates = []  # 新 -> 舊
-    for entry in pending:
+    for idx, entry in enumerate(pending):
         vid = entry["id"]
         kind, info = inspect(entry, meta_map.get(vid))
         if kind == yt.SHORT:
@@ -136,6 +174,10 @@ def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
         elif kind == yt.OK:
             candidates.append((vid, info))
             if len(candidates) >= max_videos:
+                older_ids = [e["id"] for e in pending[idx + 1 :] if e["id"] not in state["skipped"]]
+                if older_ids:
+                    state["skipped"].extend(older_ids)
+                    print(f"[防洗版] 已達單次上限 {max_videos} 部，將其餘 {len(older_ids)} 部較舊影片記入 skipped 避免後續補推舊片")
                 break
     save_state(state)
 
@@ -147,9 +189,15 @@ def run_normal(cfg, entries: list[dict], max_videos: int) -> None:
         try:
             if process(cfg, vid, info):
                 state["processed"].append(vid)
-                save_state(state)
+        except gemini_api.BudgetExceededError as exc:
+            print(f"[預算保護] {exc}")
+            save_state(state)
+            _notify_budget_stop(cfg, state)
+            break
         except Exception as exc:  # noqa: BLE001
             print(f"[失敗] {vid} 處理失敗，下次排程會重試：{exc}")
+        finally:
+            save_state(state)
 
 
 def run_test_notion(cfg) -> None:

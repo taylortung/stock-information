@@ -66,6 +66,71 @@ class GeminiError(RuntimeError):
     pass
 
 
+class BudgetExceededError(GeminiError):
+    pass
+
+
+MONTHLY_BUDGET_LIMIT_USD = 9.0  # 每月 $10 贈金，達 $9.00（剩 $1.00）自動煞車
+# 各模型每百萬 tokens 費率 (input_usd, output_usd)；未列出的模型預設採最高標 ($0.50, $3.00) 保守估算
+MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.0-flash": (0.10, 0.40),
+}
+DEFAULT_PRICING_PER_1M = (0.50, 3.00)
+
+_USAGE: dict = {
+    "month": "",
+    "cost_usd": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "calls": 0,
+    "alerted": False,
+}
+
+
+def set_usage_state(usage: dict | None, current_month: str) -> dict:
+    """載入或跨月重置當月用量狀態。"""
+    global _USAGE
+    usage = usage or {}
+    if usage.get("month") == current_month:
+        _USAGE = {
+            "month": current_month,
+            "cost_usd": round(float(usage.get("cost_usd") or 0.0), 6),
+            "input_tokens": int(usage.get("input_tokens") or 0),
+            "output_tokens": int(usage.get("output_tokens") or 0),
+            "calls": int(usage.get("calls") or 0),
+            "alerted": bool(usage.get("alerted", False)),
+        }
+    else:
+        _USAGE = {
+            "month": current_month,
+            "cost_usd": 0.0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "calls": 0,
+            "alerted": False,
+        }
+    return dict(_USAGE)
+
+
+def get_usage_state() -> dict:
+    return dict(_USAGE)
+
+
+def estimate_call_cost(model: str, prompt_tokens: int, output_tokens: int) -> float:
+    in_rate, out_rate = MODEL_PRICING_PER_1M.get(model, DEFAULT_PRICING_PER_1M)
+    return (max(prompt_tokens, 0) * in_rate + max(output_tokens, 0) * out_rate) / 1_000_000.0
+
+
+def check_budget() -> None:
+    if _USAGE["cost_usd"] >= MONTHLY_BUDGET_LIMIT_USD:
+        raise BudgetExceededError(
+            f"本月 Gemini 估算花費已達 ${_USAGE['cost_usd']:.4f} USD"
+            f"（安全上限 ${MONTHLY_BUDGET_LIMIT_USD:.2f} USD，保留 $1 緩衝），已自動暫停呼叫"
+        )
+
+
 def _fmt(seconds: int) -> str:
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
@@ -106,6 +171,7 @@ def _is_daily_quota(resp_text: str, delay: int | None) -> bool:
 
 def generate_json(api_key: str, parts: list, gen_config: dict | None = None) -> dict:
     """依序嘗試 MODELS；區分每日額度耗盡（直接跳過該模型）與每分鐘限流（短等待重試）。"""
+    check_budget()
     gen_config = {**(gen_config or {}), "responseMimeType": "application/json"}
     headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
     last_err = "未知錯誤"
@@ -171,12 +237,19 @@ def generate_json(api_key: str, parts: list, gen_config: dict | None = None) -> 
                     data = resp.json()
                     result = _parse_json(_extract_text(data))
                     usage = data.get("usageMetadata") or {}
+                    in_tok = int(usage.get("promptTokenCount") or 0)
+                    out_tok = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
+                    call_cost = estimate_call_cost(model, in_tok, out_tok)
+                    _USAGE["input_tokens"] += in_tok
+                    _USAGE["output_tokens"] += out_tok
+                    _USAGE["cost_usd"] = round(_USAGE["cost_usd"] + call_cost, 6)
+                    _USAGE["calls"] += 1
                     if usage:
                         print(
                             f"  [Gemini] 使用模型 {model}｜tokens: "
-                            f"輸入 {usage.get('promptTokenCount', '?')} / "
-                            f"輸出 {usage.get('candidatesTokenCount', '?')} / "
-                            f"合計 {usage.get('totalTokenCount', '?')}"
+                            f"輸入 {in_tok} / 輸出 {out_tok} / "
+                            f"合計 {usage.get('totalTokenCount', in_tok + out_tok)}｜"
+                            f"本次約 ${call_cost:.4f}（本月累計 ${_USAGE['cost_usd']:.4f} / ${MONTHLY_BUDGET_LIMIT_USD:.2f} USD）"
                         )
                     else:
                         print(f"  [Gemini] 使用模型 {model}")
@@ -281,6 +354,8 @@ def summarize_video(api_key: str, url: str, title: str, duration: int) -> dict:
     for idx, start in enumerate(starts, 1):
         try:
             results[idx] = run_segment(idx, start)
+        except BudgetExceededError:
+            raise
         except Exception as exc:  # noqa: BLE001
             failed += 1
             print(f"  [分段] 第 {idx} 段失敗，略過：{exc}")
