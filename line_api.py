@@ -1,4 +1,5 @@
 """LINE Messaging API：推播（單人 Push / 多人 Multicast / 全員 Broadcast）與查詢當月 200 則免費額度。"""
+import time
 import requests
 
 PUSH_URL = "https://api.line.me/v2/bot/message/push"
@@ -25,23 +26,40 @@ STANCE_ICON = (
 def get_quota_status(token: str) -> dict | None:
     """查詢 LINE 官方帳號本月推播額度與已使用則數（GET 查詢不消耗則數）。"""
     headers = {"Authorization": f"Bearer {token}"}
-    try:
-        q_resp = requests.get(QUOTA_URL, headers=headers, timeout=10)
-        c_resp = requests.get(CONSUMPTION_URL, headers=headers, timeout=10)
-        if not q_resp.ok or not c_resp.ok:
-            print(f"  [警告] LINE 額度查詢失敗 HTTP {q_resp.status_code}/{c_resp.status_code}")
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with requests.Session() as session:
+                q_resp = session.get(QUOTA_URL, headers=headers, timeout=15)
+                c_resp = session.get(CONSUMPTION_URL, headers=headers, timeout=15)
+            if not q_resp.ok or not c_resp.ok:
+                transient = any(
+                    r.status_code == 429 or r.status_code >= 500
+                    for r in (q_resp, c_resp)
+                )
+                if transient and attempt < max_attempts:
+                    time.sleep(1.5)
+                    continue
+                print(f"  [警告] LINE 額度查詢失敗 HTTP {q_resp.status_code}/{c_resp.status_code}")
+                return None
+            q_data = q_resp.json()
+            c_data = c_resp.json()
+            q_type = q_data.get("type", "limited")
+            used = int(c_data.get("totalUsage") or 0)
+            if q_type == "limited":
+                limit = int(q_data.get("value") or 200)
+                return {"type": q_type, "limit": limit, "used": used, "remaining": max(limit - used, 0)}
+            return {"type": q_type, "limit": None, "used": used, "remaining": None}
+        except requests.RequestException as exc:
+            if attempt < max_attempts:
+                time.sleep(1.5)
+                continue
+            print(f"  [警告] LINE 額度查詢異常：{exc}")
             return None
-        q_data = q_resp.json()
-        c_data = c_resp.json()
-        q_type = q_data.get("type", "limited")
-        used = int(c_data.get("totalUsage") or 0)
-        if q_type == "limited":
-            limit = int(q_data.get("value") or 200)
-            return {"type": q_type, "limit": limit, "used": used, "remaining": max(limit - used, 0)}
-        return {"type": q_type, "limit": None, "used": used, "remaining": None}
-    except Exception as exc:  # noqa: BLE001
-        print(f"  [警告] LINE 額度查詢異常：{exc}")
-        return None
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [警告] LINE 額度查詢異常：{exc}")
+            return None
+    return None
 
 
 def format_quota_line(quota: dict | None, delta: int = 0) -> str:
