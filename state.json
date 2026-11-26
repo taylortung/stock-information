@@ -39,52 +39,7 @@
     "7bCS7ok7tgM",
     "Ax9ElH3KWDk"
   ],
-  "pending_line": [
-    {
-      "type": "summary",
-      "video_id": "rLadeONsD9w",
-      "title": "台股漲近千點！反彈要賣股票嗎？外資還在砍！低軌衛星華通.昇達科突然拉漲停? #台股 #低軌衛星 #外資 #investing.com",
-      "channel": "一綺聊股",
-      "tldr": "台股受 **301關稅15%不疊加** 利多激勵大漲 **956點** 收復跌幅，但外資連 **9** 賣且台幣承壓，籌碼面仍處震盪。操作上切忌追高反彈弱勢股，應善用支撐與壓力區間逢高調節或低接具長線保護的標的。",
-      "notion_url": "https://spicy-dart-a36.notion.site/investing-com-4243a637b13781d98636cc0cc67163d8",
-      "video_url": "https://www.youtube.com/watch?v=rLadeONsD9w",
-      "date": "2026/11/26",
-      "stocks": [
-        {
-          "name": "1802 台玻",
-          "stance": "觀望"
-        },
-        {
-          "name": "2330 台積電",
-          "stance": "觀望"
-        },
-        {
-          "name": "1303 南亞",
-          "stance": "中立"
-        },
-        {
-          "name": "2313 華通",
-          "stance": "中立"
-        },
-        {
-          "name": "3491 昇達科",
-          "stance": "看多"
-        },
-        {
-          "name": "3711 日月光投控",
-          "stance": "看多"
-        },
-        {
-          "name": "3105 穩懋",
-          "stance": "看多"
-        },
-        {
-          "name": "2383 台光電",
-          "stance": "中立"
-        }
-      ]
-    }
-  ],
+  "pending_line": [],
   "usage": {
     "month": "2026-11",
     "cost_usd": 0.544227,
