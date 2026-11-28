@@ -191,7 +191,9 @@ def process(
     }
 
     if defer_line and state is not None:
-        state.setdefault("pending_line", []).append(line_item)
+        queue = state.setdefault("pending_line", [])
+        if not any(x.get("video_id") == video_id for x in queue):
+            queue.append(line_item)
         print("  LINE 通知已排入佇列，將於早上發送")
         return True
 

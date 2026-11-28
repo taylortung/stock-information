@@ -1,5 +1,6 @@
 """Notion API：建立頁面（清晰視覺層級：灰色導覽列 → 黃底摘要 Callout → H2 主分類＋原生清單 → H3 個股卡片（>3 檔加總覽表）→ 紅底風險 Callout → 收合時間軸 → 影片書籤）。"""
 import re
+import time
 
 import requests
 
@@ -41,7 +42,7 @@ def _normalize_label(text: str) -> str:
 
 
 def _rt_smart(text: str) -> list:
-    """將 **重點** 與 【小標】 自動轉為 Notion 粗體，其餘維持正常細字。"""
+    """將 **重點** 與 【小標】 自動轉為 Notion 粗體，其餘維持正常細字（上限 100 段以符合 API 限制）。"""
     cleaned = _normalize_label(text)
     items = []
     for part in TOKEN_RE.split(cleaned):
@@ -53,7 +54,12 @@ def _rt_smart(text: str) -> list:
             items.extend(_rt(part[1:-1], bold=True))
         else:
             items.extend(_rt(part))
-    return items or _rt(cleaned)
+    if not items:
+        return _rt(cleaned)
+    if len(items) > 100:
+        tail = "".join(i["text"]["content"] for i in items[99:])
+        items = items[:99] + _rt(tail)
+    return items
 
 
 def _block(kind: str, rich_text: list, **extra) -> dict:
@@ -185,9 +191,13 @@ def _append_section(blocks: list, title: str, items_blocks: list, add_divider: b
 
 
 def _build_blocks(tldr: str, points: list[str], url: str, extra: dict | None = None) -> list:
-    """組合 Notion 頁面區塊。extra 可選：date / key_takeaways / stocks / host_trades / logic / highlights / risks / action。"""
+    """組合 Notion 頁面區塊。extra 可選：date / channel / key_takeaways / stocks / host_trades / logic / highlights / risks / action。"""
     extra = extra or {}
-    meta_text = "📺 這是劉沛琪這個人最新影片的解析重點整理"
+    ch = str(extra.get("channel") or "").strip()
+    if ch and ch != "一綺聊股":
+        meta_text = f"📺 {ch} 最新影片的解析重點整理"
+    else:
+        meta_text = "📺 這是劉沛琪這個人最新影片的解析重點整理"
     if extra.get("date"):
         meta_text += f" ｜ 🗓 {str(extra['date']).strip()}"
 
@@ -283,12 +293,44 @@ def _iso_date(raw: str | None) -> str | None:
     return s if re.match(r"^\d{4}-\d{2}-\d{2}$", s) else None
 
 
-def _ensure_db_properties(headers: dict, db_id: str) -> set[str]:
+def _request_with_retry(
+    session: requests.Session,
+    method: str,
+    url: str,
+    headers: dict,
+    json_body: dict | None = None,
+    timeout: int = 30,
+) -> requests.Response:
+    """Notion API 請求（含暫時性錯誤 429/5xx 與網路異常 3 次重試）。"""
+    max_attempts = 3
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = session.request(method, url, headers=headers, json=json_body, timeout=timeout)
+            if resp.ok:
+                return resp
+            transient = resp.status_code == 429 or resp.status_code >= 500
+            if transient and attempt < max_attempts:
+                retry_after = resp.headers.get("Retry-After")
+                wait = min(float(retry_after), 10.0) if retry_after and retry_after.isdigit() else 1.5 * attempt
+                time.sleep(wait)
+                continue
+            return resp
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < max_attempts:
+                time.sleep(1.5 * attempt)
+                continue
+            raise
+    raise last_exc  # pragma: no cover
+
+
+def _ensure_db_properties(session: requests.Session, headers: dict, db_id: str) -> set[str]:
     """確保 Notion 資料庫具備「日期」、「影片連結」、「頻道來源」、「關注個股」欄位（若無則自動補上）。"""
     if db_id in _DB_PROPS_CACHE:
         return _DB_PROPS_CACHE[db_id]
     try:
-        r = requests.get(DBS_URL.format(db_id=db_id), headers=headers, timeout=20)
+        r = _request_with_retry(session, "GET", DBS_URL.format(db_id=db_id), headers, timeout=20)
         if not r.ok:
             return set()
         props = set((r.json().get("properties") or {}).keys())
@@ -302,7 +344,9 @@ def _ensure_db_properties(headers: dict, db_id: str) -> set[str]:
         if "關注個股" not in props:
             missing["關注個股"] = {"multi_select": {}}
         if missing:
-            pr = requests.patch(DBS_URL.format(db_id=db_id), headers=headers, json={"properties": missing}, timeout=20)
+            pr = _request_with_retry(
+                session, "PATCH", DBS_URL.format(db_id=db_id), headers, json_body={"properties": missing}, timeout=20
+            )
             if pr.ok:
                 props.update(missing.keys())
         _DB_PROPS_CACHE[db_id] = props
@@ -341,40 +385,43 @@ def create_page(
         "Notion-Version": NOTION_VERSION,
         "Content-Type": "application/json",
     }
-    db_props = _ensure_db_properties(headers, db_id)
-    properties: dict = {"名稱": {"title": _rt(title)}}
-    iso = _iso_date((extra or {}).get("date"))
-    if "日期" in db_props and iso:
-        properties["日期"] = {"date": {"start": iso}}
-    if "影片連結" in db_props and video_url:
-        properties["影片連結"] = {"url": video_url}
-    channel = str((extra or {}).get("channel") or "").replace(",", " ").strip()[:100]
-    if "頻道來源" in db_props and channel:
-        properties["頻道來源"] = {"select": {"name": channel}}
-    stock_tags = _extract_stock_tags((extra or {}).get("stocks"))
-    if "關注個股" in db_props and stock_tags:
-        properties["關注個股"] = {"multi_select": stock_tags}
+    with requests.Session() as session:
+        db_props = _ensure_db_properties(session, headers, db_id)
+        properties: dict = {"名稱": {"title": _rt(title)}}
+        iso = _iso_date((extra or {}).get("date"))
+        if "日期" in db_props and iso:
+            properties["日期"] = {"date": {"start": iso}}
+        if "影片連結" in db_props and video_url:
+            properties["影片連結"] = {"url": video_url}
+        channel = str((extra or {}).get("channel") or "").replace(",", " ").strip()[:100]
+        if "頻道來源" in db_props and channel:
+            properties["頻道來源"] = {"select": {"name": channel}}
+        stock_tags = _extract_stock_tags((extra or {}).get("stocks"))
+        if "關注個股" in db_props and stock_tags:
+            properties["關注個股"] = {"multi_select": stock_tags}
 
-    blocks = _build_blocks(tldr, points, video_url, extra)
-    body = {
-        "parent": {"database_id": db_id},
-        "properties": properties,
-        "children": blocks[:MAX_CHILDREN],
-    }
-    resp = requests.post(PAGES_URL, headers=headers, json=body, timeout=30)
-    if not resp.ok:
-        raise RuntimeError(f"Notion 建立頁面失敗 HTTP {resp.status_code}: {resp.text[:500]}")
-    page = resp.json()
+        blocks = _build_blocks(tldr, points, video_url, extra)
+        body = {
+            "parent": {"database_id": db_id},
+            "properties": properties,
+            "children": blocks[:MAX_CHILDREN],
+        }
+        resp = _request_with_retry(session, "POST", PAGES_URL, headers, json_body=body, timeout=30)
+        if not resp.ok:
+            raise RuntimeError(f"Notion 建立頁面失敗 HTTP {resp.status_code}: {resp.text[:500]}")
+        page = resp.json()
 
-    # 超過 100 個 block 時分批追加
-    rest = blocks[MAX_CHILDREN:]
-    for i in range(0, len(rest), MAX_CHILDREN):
-        r = requests.patch(
-            BLOCKS_URL.format(block_id=page["id"]),
-            headers=headers,
-            json={"children": rest[i : i + MAX_CHILDREN]},
-            timeout=30,
-        )
-        if not r.ok:
-            raise RuntimeError(f"Notion 追加內容失敗 HTTP {r.status_code}: {r.text[:500]}")
-    return page.get("public_url") or page["url"]
+        # 超過 100 個 block 時分批追加
+        rest = blocks[MAX_CHILDREN:]
+        for i in range(0, len(rest), MAX_CHILDREN):
+            r = _request_with_retry(
+                session,
+                "PATCH",
+                BLOCKS_URL.format(block_id=page["id"]),
+                headers,
+                json_body={"children": rest[i : i + MAX_CHILDREN]},
+                timeout=30,
+            )
+            if not r.ok:
+                raise RuntimeError(f"Notion 追加內容失敗 HTTP {r.status_code}: {r.text[:500]}")
+        return page.get("public_url") or page["url"]

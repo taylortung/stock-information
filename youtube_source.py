@@ -1,6 +1,7 @@
 """YouTube 來源：RSS、YouTube Data API v3 / yt-dlp metadata、逐字稿。"""
 from datetime import datetime, timedelta, timezone
 import re
+import time
 import xml.etree.ElementTree as ET
 from typing import Optional
 
@@ -28,8 +29,21 @@ def video_url(video_id: str) -> str:
 
 
 def _parse_feed(url: str) -> list[dict]:
-    resp = requests.get(url, timeout=30)
-    resp.raise_for_status()
+    resp = None
+    for attempt in range(1, 4):
+        try:
+            resp = requests.get(url, timeout=30)
+            if resp.ok:
+                break
+            if (resp.status_code == 429 or resp.status_code >= 500) and attempt < 3:
+                time.sleep(1.5 * attempt)
+                continue
+            resp.raise_for_status()
+        except requests.RequestException:
+            if attempt < 3:
+                time.sleep(1.5 * attempt)
+                continue
+            raise
     root = ET.fromstring(resp.content)
     feed_title = (root.findtext("atom:title", namespaces=NS) or "").strip()
     entries = []
@@ -82,12 +96,16 @@ def fetch_rss_entries(channel_id: str) -> list[dict]:
     """支援單一頻道 ID 或逗號分隔的多個頻道 ID，合併去重（新 -> 舊）。"""
     cids = [c.strip() for c in (channel_id or "").replace("\n", ",").split(",") if c.strip()]
     merged: dict[str, dict] = {}
+    success_count = 0
     for cid in cids:
         try:
             for item in _fetch_single_channel_entries(cid):
                 merged[item["id"]] = item
+            success_count += 1
         except Exception as exc:  # noqa: BLE001
             print(f"[警告] 抓取頻道 {cid} RSS 失敗：{exc}")
+    if cids and success_count == 0:
+        raise RuntimeError("所有頻道 RSS 皆抓取失敗")
     return sorted(merged.values(), key=lambda x: x.get("published") or "", reverse=True)
 
 
@@ -181,6 +199,7 @@ def get_video_info(video_id: str) -> dict:
         "skip_download": True,
         "noplaylist": True,
         "ignore_no_formats_error": True,
+        "socket_timeout": 30,
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         return ydl.extract_info(video_url(video_id), download=False)

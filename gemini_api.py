@@ -184,81 +184,91 @@ def generate_json(api_key: str, parts: list, gen_config: dict | None = None) -> 
         hit_rate_limit = False
         short_waits: list[int] = []
 
-        for model in active_models:
-            url = ENDPOINT.format(model=model)
-            config = dict(gen_config)
-            for attempt in range(2):  # 第二次僅用於「不支援 thinkingConfig」時移除後重試
-                body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": config}
-                try:
-                    resp = requests.post(url, headers=headers, json=body, timeout=TIMEOUT)
-                except (requests.Timeout, requests.ConnectionError) as exc:
-                    hit_rate_limit = True
-                    short_waits.append(RATE_LIMIT_WAIT)
-                    last_err = f"{model} 連線/逾時：{type(exc).__name__}"
-                    print(f"  [Gemini] {last_err}，換下一個模型")
-                    break
-
-                if resp.status_code == 400 and "thinkingConfig" in config and attempt == 0:
-                    print(f"  [Gemini] {model} 不接受 thinkingConfig，移除後重試")
-                    config.pop("thinkingConfig")
-                    continue
-
-                if resp.status_code == 404:
-                    _EXHAUSTED_MODELS.add(model)
-                    last_err = f"{model} HTTP 404"
-                    print(f"  [Gemini] {model} HTTP 404（模型不可用），略過")
-                    break
-
-                if resp.status_code in (429, 503):
-                    delay = _parse_retry_delay(resp.text)
-                    if resp.status_code == 429 and _is_daily_quota(resp.text, delay):
-                        _EXHAUSTED_MODELS.add(model)
-                        last_err = f"{model} 今日免費額度已用完 (HTTP 429 Daily Quota)"
-                        print(f"  [Gemini] {last_err}，換下一個模型")
-                    else:
+        with requests.Session() as session:
+            for model in active_models:
+                url = ENDPOINT.format(model=model)
+                config = dict(gen_config)
+                for attempt in range(2):  # 第二次僅用於「不支援 thinkingConfig」時移除後重試
+                    body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": config}
+                    try:
+                        resp = session.post(url, headers=headers, json=body, timeout=TIMEOUT)
+                    except (requests.Timeout, requests.ConnectionError) as exc:
                         hit_rate_limit = True
-                        base = delay if delay is not None else RATE_LIMIT_WAIT
-                        candidate_wait = min(max(base + 5, 30), MAX_WAIT_SECONDS)
-                        short_waits.append(candidate_wait)
+                        short_waits.append(RATE_LIMIT_WAIT)
+                        last_err = f"{model} 連線/逾時：{type(exc).__name__}"
+                        print(f"  [Gemini] {last_err}，換下一個模型")
+                        break
+
+                    if resp.status_code == 400 and "thinkingConfig" in config and attempt == 0:
+                        print(f"  [Gemini] {model} 不接受 thinkingConfig，移除後重試")
+                        config.pop("thinkingConfig")
+                        continue
+
+                    if resp.status_code == 404:
+                        _EXHAUSTED_MODELS.add(model)
+                        last_err = f"{model} HTTP 404"
+                        print(f"  [Gemini] {model} HTTP 404（模型不可用），略過")
+                        break
+
+                    if resp.status_code in (429, 503):
+                        delay = _parse_retry_delay(resp.text)
+                        if resp.status_code == 429 and _is_daily_quota(resp.text, delay):
+                            _EXHAUSTED_MODELS.add(model)
+                            last_err = f"{model} 今日免費額度已用完 (HTTP 429 Daily Quota)"
+                            print(f"  [Gemini] {last_err}，換下一個模型")
+                        else:
+                            hit_rate_limit = True
+                            base = delay if delay is not None else RATE_LIMIT_WAIT
+                            candidate_wait = min(max(base + 5, 30), MAX_WAIT_SECONDS)
+                            short_waits.append(candidate_wait)
+                            last_err = f"{model} HTTP {resp.status_code}"
+                            print(f"  [Gemini] {last_err}（暫時限流），換下一個模型")
+                        break
+
+                    if resp.status_code in RETRY_STATUS:
+                        hit_rate_limit = True
+                        short_waits.append(RATE_LIMIT_WAIT)
                         last_err = f"{model} HTTP {resp.status_code}"
-                        print(f"  [Gemini] {last_err}（暫時限流），換下一個模型")
-                    break
+                        print(f"  [Gemini] {last_err}，換下一個模型")
+                        break
 
-                if resp.status_code in RETRY_STATUS:
-                    hit_rate_limit = True
-                    short_waits.append(RATE_LIMIT_WAIT)
-                    last_err = f"{model} HTTP {resp.status_code}"
-                    print(f"  [Gemini] {last_err}，換下一個模型")
-                    break
+                    if resp.status_code in (401, 403):
+                        raise GeminiError(f"{model} 認證失敗 HTTP {resp.status_code}: {resp.text[:500]}")
 
-                if not resp.ok:
-                    raise GeminiError(f"{model} HTTP {resp.status_code}: {resp.text[:500]}")
+                    if not resp.ok:
+                        last_err = f"{model} HTTP {resp.status_code}: {resp.text[:200]}"
+                        print(f"  [Gemini] {last_err}，換下一個模型")
+                        break
 
-                try:
-                    data = resp.json()
-                    result = _parse_json(_extract_text(data))
-                    usage = data.get("usageMetadata") or {}
-                    in_tok = int(usage.get("promptTokenCount") or 0)
-                    out_tok = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
-                    call_cost = estimate_call_cost(model, in_tok, out_tok)
-                    _USAGE["input_tokens"] += in_tok
-                    _USAGE["output_tokens"] += out_tok
-                    _USAGE["cost_usd"] = round(_USAGE["cost_usd"] + call_cost, 6)
-                    _USAGE["calls"] += 1
-                    if usage:
-                        print(
-                            f"  [Gemini] 使用模型 {model}｜tokens: "
-                            f"輸入 {in_tok} / 輸出 {out_tok} / "
-                            f"合計 {usage.get('totalTokenCount', in_tok + out_tok)}｜"
-                            f"本次約 ${call_cost:.4f}（本月累計 ${_USAGE['cost_usd']:.4f} / ${MONTHLY_BUDGET_LIMIT_USD:.2f} USD）"
-                        )
-                    else:
-                        print(f"  [Gemini] 使用模型 {model}")
-                    return result
-                except (GeminiError, json.JSONDecodeError, ValueError) as exc:
-                    last_err = f"{model} 輸出無法解析：{exc}"
-                    print(f"  [Gemini] {last_err}，換下一個模型")
-                    break
+                    data = {}
+                    try:
+                        data = resp.json()
+                        result = _parse_json(_extract_text(data))
+                        usage = data.get("usageMetadata") or {}
+                        in_tok = int(usage.get("promptTokenCount") or 0)
+                        out_tok = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
+                        call_cost = estimate_call_cost(model, in_tok, out_tok)
+                        _USAGE["input_tokens"] += in_tok
+                        _USAGE["output_tokens"] += out_tok
+                        _USAGE["cost_usd"] = round(_USAGE["cost_usd"] + call_cost, 6)
+                        _USAGE["calls"] += 1
+                        if usage:
+                            print(
+                                f"  [Gemini] 使用模型 {model}｜tokens: "
+                                f"輸入 {in_tok} / 輸出 {out_tok} / "
+                                f"合計 {usage.get('totalTokenCount', in_tok + out_tok)}｜"
+                                f"本次約 ${call_cost:.4f}（本月累計 ${_USAGE['cost_usd']:.4f} / ${MONTHLY_BUDGET_LIMIT_USD:.2f} USD）"
+                            )
+                        else:
+                            print(f"  [Gemini] 使用模型 {model}")
+                        return result
+                    except (GeminiError, json.JSONDecodeError, ValueError) as exc:
+                        cands = data.get("candidates") or []
+                        finish = cands[0].get("finishReason") if cands else None
+                        suffix = f"（finishReason={finish}）" if finish else ""
+                        last_err = f"{model} 輸出無法解析{suffix}：{exc}"
+                        print(f"  [Gemini] {last_err}，換下一個模型")
+                        break
 
         remaining_models = [m for m in MODELS if m not in _EXHAUSTED_MODELS]
         if hit_rate_limit and remaining_models and round_idx < MAX_RETRY_ROUNDS - 1:

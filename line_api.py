@@ -90,27 +90,45 @@ def _parse_targets(user_id: str) -> tuple[str, list[str]]:
 
 
 def _send_messages(token: str, user_id: str, messages: list[dict]) -> tuple[str, int]:
-    """依目標模式發送 LINE 訊息，回傳 (mode, target_count_or_0_for_broadcast)。"""
+    """依目標模式發送 LINE 訊息（含 Session 復用與 3 次重試），回傳 (mode, target_count_or_0_for_broadcast)。"""
     mode, ids = _parse_targets(user_id)
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     if mode == "broadcast":
-        resp = requests.post(BROADCAST_URL, headers=headers, json={"messages": messages}, timeout=30)
-        count = 0
+        url, payload, count = BROADCAST_URL, {"messages": messages}, 0
     elif mode == "multicast":
-        resp = requests.post(MULTICAST_URL, headers=headers, json={"to": ids[:500], "messages": messages}, timeout=30)
-        count = len(ids[:500])
+        targets = ids[:500]
+        url, payload, count = MULTICAST_URL, {"to": targets, "messages": messages}, len(targets)
     else:
-        resp = requests.post(PUSH_URL, headers=headers, json={"to": ids[0], "messages": messages}, timeout=30)
-        count = 1
-    if not resp.ok:
-        raise RuntimeError(f"LINE {mode} 推播失敗 HTTP {resp.status_code}: {resp.text[:500]}")
-    return mode, count
+        url, payload, count = PUSH_URL, {"to": ids[0], "messages": messages}, 1
+
+    max_attempts = 3
+    last_err = ""
+    with requests.Session() as session:
+        for attempt in range(1, max_attempts + 1):
+            try:
+                resp = session.post(url, headers=headers, json=payload, timeout=30)
+                if resp.ok:
+                    return mode, count
+                last_err = f"HTTP {resp.status_code}: {resp.text[:500]}"
+                transient = resp.status_code == 429 or resp.status_code >= 500
+                if transient and attempt < max_attempts:
+                    time.sleep(1.5 * attempt)
+                    continue
+                break
+            except requests.RequestException as exc:
+                last_err = str(exc)
+                if attempt < max_attempts:
+                    time.sleep(1.5 * attempt)
+                    continue
+                break
+    raise RuntimeError(f"LINE {mode} 推播失敗 {last_err}")
 
 
 def push_text(token: str, user_id: str, text: str) -> None:
-    if len(text) > MAX_LEN:
-        text = text[: MAX_LEN - 1] + "…"
-    _send_messages(token, user_id, [{"type": "text", "text": text}])
+    clean = (text or "").strip() or "（無內容）"
+    if len(clean) > MAX_LEN:
+        clean = clean[: MAX_LEN - 1] + "…"
+    _send_messages(token, user_id, [{"type": "text", "text": clean}])
 
 
 def _stance_icon(stance: str) -> str:
@@ -229,7 +247,7 @@ def build_summary_bubble(
             "spacing": "sm",
             "contents": [
                 {"type": "box", "layout": "horizontal", "contents": header_top},
-                {"type": "text", "text": title[:160], "color": "#FFFFFF", "size": "md", "weight": "bold", "wrap": True, "maxLines": 3},
+                {"type": "text", "text": (title or "").strip()[:160] or "（無標題）", "color": "#FFFFFF", "size": "md", "weight": "bold", "wrap": True, "maxLines": 3},
             ],
         },
         "body": {
