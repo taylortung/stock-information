@@ -1,13 +1,13 @@
 name: stock-yt-bot
 
 on:
-  schedule:
-    # GitHub cron 用 UTC 時間（台灣 = UTC+8），且排程常會延遲 5~20 分鐘
-    - cron: "0 9 * * *"     # 台灣 17:00 抓取白天/下午新片（寫入 Notion，LINE 先暫存進佇列）
-    - cron: "45 14 * * *"   # 台灣 22:45 抓取剛結束的晚間直播，並與 17:00 暫存的影片合併為 1 份 Carousel 一次推播 LINE
-    - cron: "0 22 * * *"    # 台灣 06:00 補抓（若 22:45 仍在直播，改早上 6 點抓並排入佇列）
-    - cron: "45 22 * * *"   # 台灣 06:45 發送早上 6 點補抓到的 LINE（約 7 點前後收到）
-  workflow_dispatch:          # 可在 Actions 頁面手動觸發
+  # 已改由 cron-job.org 透過 workflow_dispatch 準時觸發，停用會延遲 5~11 小時的 GitHub 內建 schedule
+  # schedule:
+  #   - cron: "0 9 * * *"     # 台灣 17:00
+  #   - cron: "45 14 * * *"   # 台灣 22:45
+  #   - cron: "0 22 * * *"    # 台灣 06:00
+  #   - cron: "45 22 * * *"   # 台灣 06:45
+  workflow_dispatch:          # 由 cron-job.org 或在 Actions 頁面手動觸發
     inputs:
       mode:
         description: "all=分析並立即推播 / analyze=只分析排入佇列 / send=只發送佇列"
