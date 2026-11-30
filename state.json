@@ -43,11 +43,11 @@
   ],
   "pending_line": [],
   "usage": {
-    "month": "2026-11",
-    "cost_usd": 0.867912,
-    "input_tokens": 1548756,
-    "output_tokens": 31178,
-    "calls": 17,
+    "month": "2026-12",
+    "cost_usd": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "calls": 0,
     "alerted": false
   }
 }
