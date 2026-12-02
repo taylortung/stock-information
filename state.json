@@ -10,7 +10,8 @@
     "rLadeONsD9w",
     "mK5AydNerCM",
     "8IjYJ5Jwsmo",
-    "nmyjClyeR5o"
+    "nmyjClyeR5o",
+    "sd2DWY8-TAk"
   ],
   "skipped": [
     "e9SMQ-ZbI14",
@@ -40,15 +41,37 @@
     "giUvzTxmI1M",
     "TBuEihMVXMc",
     "7bCS7ok7tgM",
-    "Ax9ElH3KWDk"
+    "Ax9ElH3KWDk",
+    "UW-rs7q2e-c"
   ],
-  "pending_line": [],
+  "pending_line": [
+    {
+      "type": "summary",
+      "video_id": "sd2DWY8-TAk",
+      "title": "那一年，我在奧馬哈見到的巴菲特｜永遠的股神，謝謝你！專注、簡單、人生是一場遊戲 #巴菲特 #股神 #warrenbuffett",
+      "channel": "一綺聊股",
+      "tldr": "回顧親赴奧馬哈波克夏股東會的朝聖經驗，闡述巴菲特所堅持的價值投資精髓。投資應重視公司**內在價值**勝過市場價格，並掌握**專注**與簡化原則，長期創造自由現金流。",
+      "notion_url": "https://spicy-dart-a36.notion.site/warrenbuffett-42a3a637b1378146a41dc6410459b592",
+      "video_url": "https://www.youtube.com/watch?v=sd2DWY8-TAk",
+      "date": "2026/12/02",
+      "stocks": [
+        {
+          "name": "AAPL 蘋果公司",
+          "stance": "看多"
+        },
+        {
+          "name": "BRK 波克夏海瑟威",
+          "stance": "看多"
+        }
+      ]
+    }
+  ],
   "usage": {
     "month": "2026-12",
-    "cost_usd": 0.204285,
-    "input_tokens": 371716,
-    "output_tokens": 6142,
-    "calls": 4,
+    "cost_usd": 0.234984,
+    "input_tokens": 425146,
+    "output_tokens": 7470,
+    "calls": 5,
     "alerted": false
   }
 }
