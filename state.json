@@ -11,7 +11,8 @@
     "mK5AydNerCM",
     "8IjYJ5Jwsmo",
     "nmyjClyeR5o",
-    "sd2DWY8-TAk"
+    "sd2DWY8-TAk",
+    "lD_KVmWDIiU"
   ],
   "skipped": [
     "e9SMQ-ZbI14",
@@ -44,13 +45,62 @@
     "Ax9ElH3KWDk",
     "UW-rs7q2e-c"
   ],
-  "pending_line": [],
+  "pending_line": [
+    {
+      "type": "summary",
+      "video_id": "lD_KVmWDIiU",
+      "title": "鴻海驚傳遭駭客勒索4.9億？公司回應！美議員對黃仁勳證詞失望....接下來？ #台股",
+      "channel": "一綺聊股",
+      "tldr": "加權指數盤中震盪劇烈，大漲千點後急殺翻黑下跌 **288 點** 收在 **41252 點**，自低點反彈已達 **7200 點** 並逼近大量套牢區。法人短線觀望且市場追高意願低落，操作宜維持保守，不宜在震盪區間躁進追價。",
+      "notion_url": "https://spicy-dart-a36.notion.site/4-9-42a3a637b137815b8d6aff3c93bebc89",
+      "video_url": "https://www.youtube.com/watch?v=lD_KVmWDIiU",
+      "date": "2026/12/02",
+      "stocks": [
+        {
+          "name": "2468 華經",
+          "stance": "觀望"
+        },
+        {
+          "name": "1802 台玻",
+          "stance": "觀望"
+        },
+        {
+          "name": "2355 敬鵬",
+          "stance": "觀望"
+        },
+        {
+          "name": "1815 富喬",
+          "stance": "觀望"
+        },
+        {
+          "name": "1303 南亞",
+          "stance": "看空"
+        },
+        {
+          "name": "2367 燿華",
+          "stance": "中立"
+        },
+        {
+          "name": "2313 華通",
+          "stance": "中立"
+        },
+        {
+          "name": "2344 華邦電",
+          "stance": "觀望"
+        },
+        {
+          "name": "3037 欣興",
+          "stance": "觀望"
+        }
+      ]
+    }
+  ],
   "usage": {
     "month": "2026-12",
-    "cost_usd": 0.234984,
-    "input_tokens": 425146,
-    "output_tokens": 7470,
-    "calls": 5,
+    "cost_usd": 0.41253,
+    "input_tokens": 742888,
+    "output_tokens": 13695,
+    "calls": 8,
     "alerted": false
   }
 }
