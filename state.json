@@ -12,7 +12,8 @@
     "8IjYJ5Jwsmo",
     "nmyjClyeR5o",
     "sd2DWY8-TAk",
-    "lD_KVmWDIiU"
+    "lD_KVmWDIiU",
+    "MEuKHsUAmWI"
   ],
   "skipped": [
     "e9SMQ-ZbI14",
@@ -43,15 +44,16 @@
     "TBuEihMVXMc",
     "7bCS7ok7tgM",
     "Ax9ElH3KWDk",
-    "UW-rs7q2e-c"
+    "UW-rs7q2e-c",
+    "c0s7AR2PwmA"
   ],
   "pending_line": [],
   "usage": {
     "month": "2026-12",
-    "cost_usd": 0.41253,
-    "input_tokens": 742888,
-    "output_tokens": 13695,
-    "calls": 8,
+    "cost_usd": 0.652718,
+    "input_tokens": 1170734,
+    "output_tokens": 22450,
+    "calls": 12,
     "alerted": false
   }
 }
