@@ -13,7 +13,8 @@
     "nmyjClyeR5o",
     "sd2DWY8-TAk",
     "lD_KVmWDIiU",
-    "MEuKHsUAmWI"
+    "MEuKHsUAmWI",
+    "5cpotXc28CY"
   ],
   "skipped": [
     "e9SMQ-ZbI14",
@@ -50,10 +51,10 @@
   "pending_line": [],
   "usage": {
     "month": "2026-12",
-    "cost_usd": 0.652718,
-    "input_tokens": 1170734,
-    "output_tokens": 22450,
-    "calls": 12,
+    "cost_usd": 0.863563,
+    "input_tokens": 1552907,
+    "output_tokens": 29036,
+    "calls": 16,
     "alerted": false
   }
 }
