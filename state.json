@@ -28,7 +28,8 @@
     "hQPabuy7o38",
     "5pWOX9-SxFs",
     "u4bqmJJSE-E",
-    "qv_SsfmjRH4"
+    "qv_SsfmjRH4",
+    "vSe0_t-I2n4"
   ],
   "skipped": [
     "e9SMQ-ZbI14",
@@ -70,13 +71,42 @@
     "D_yyddHS0jg",
     "C3aUuWtWixA"
   ],
-  "pending_line": [],
+  "pending_line": [
+    {
+      "type": "summary",
+      "video_id": "vSe0_t-I2n4",
+      "title": "LIVE!平安夜閒聊場!關於今年股票投資心得?",
+      "channel": "一綺聊股",
+      "tldr": "今年台股經歷 **7 月** 融資斷頭與第四季通殺，高檔追價者全數套牢。檢視整年績效若未打敗 **0050 約 20%** 漲幅即屬白忙，目前應保持 **4 成現金** 並嚴格落實分批停損與高檔停利。",
+      "notion_url": "https://spicy-dart-a36.notion.site/LIVE-4403a637b1378134b903d6a44bd57af9",
+      "video_url": "https://www.youtube.com/watch?v=vSe0_t-I2n4",
+      "date": "2026/12/24",
+      "stocks": [
+        {
+          "name": "6182 合晶",
+          "stance": "中立"
+        },
+        {
+          "name": "2368 金像電 / 景碩（3189 景碩）",
+          "stance": "中立"
+        },
+        {
+          "name": "2383 台光電",
+          "stance": "觀望"
+        },
+        {
+          "name": "中華資安 / 普鴻（資安族群）",
+          "stance": "看多"
+        }
+      ]
+    }
+  ],
   "usage": {
     "month": "2026-12",
-    "cost_usd": 3.899518,
-    "input_tokens": 7140378,
-    "output_tokens": 109777,
-    "calls": 67,
+    "cost_usd": 4.16107,
+    "input_tokens": 7638594,
+    "output_tokens": 113925,
+    "calls": 72,
     "alerted": false
   }
 }
