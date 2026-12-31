@@ -79,11 +79,11 @@
   ],
   "pending_line": [],
   "usage": {
-    "month": "2026-12",
-    "cost_usd": 4.820024,
-    "input_tokens": 8827186,
-    "output_tokens": 135478,
-    "calls": 85,
+    "month": "2027-01",
+    "cost_usd": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "calls": 0,
     "alerted": false
   }
 }
